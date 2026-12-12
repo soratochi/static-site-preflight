@@ -1,0 +1,5 @@
+node_modules/
+dist/
+IMPLEMENTATION-PROMPT.txt
+PUBLISH-PREP-PROMPT.txt
+*.tgz

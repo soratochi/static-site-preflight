@@ -1,0 +1,37 @@
+{
+  "name": "static-site-preflight",
+  "version": "0.1.0",
+  "description": "Preflight checks for static hosting deployments",
+  "author": "soratochi",
+  "repository": "git+https://github.com/soratochi/static-site-preflight.git",
+  "homepage": "https://github.com/soratochi/static-site-preflight#readme",
+  "bugs": "https://github.com/soratochi/static-site-preflight/issues",
+  "keywords": [
+    "cloudflare",
+    "static-site",
+    "preflight",
+    "cli",
+    "deployment",
+    "pages",
+    "workers"
+  ],
+  "type": "module",
+  "bin": {
+    "static-site-preflight": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod 755 dist/cli.js",
+    "test": "npm run build && node --test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3"
+  },
+  "license": "MIT"
+}

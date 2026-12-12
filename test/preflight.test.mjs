@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const cli = path.join(root, "dist", "cli.js");
+
+function fixture(run) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "static-site-preflight-"));
+  try {
+    run(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function invoke(dir, args = []) {
+  return spawnSync(process.execPath, [cli, dir, ...args], {
+    encoding: "utf8",
+    cwd: root,
+  });
+}
+
+function write(dir, relative, contents = "x") {
+  const file = path.join(dir, relative);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, contents);
+}
+
+test("1. empty directory has no violations and reports zero files", () => {
+  fixture((dir) => {
+    const result = invoke(dir, ["--json"]);
+    assert.equal(result.status, 0);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.totalFiles, 0);
+    assert.equal(report.violations.length, 0);
+  });
+});
+
+test("2. a file exactly at the configured size limit is allowed", () => {
+  fixture((dir) => {
+    write(dir, "exact.bin", "1234");
+    const result = invoke(dir, ["--max-file-size", "4", "--json"]);
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).violations.length, 0);
+  });
+});
+
+test("3. a file one byte over the size limit is listed as a violation", () => {
+  fixture((dir) => {
+    write(dir, "too-large.bin", "12345");
+    const result = invoke(dir, ["--max-file-size", "4", "--json"]);
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stdout);
+    assert.ok(report.violations.some((violation) => violation.path === "too-large.bin"));
+  });
+});
+
+test("4. exactly the configured file-count limit is allowed", () => {
+  fixture((dir) => {
+    write(dir, "a.txt");
+    write(dir, "b.txt");
+    const result = invoke(dir, ["--max-files", "2", "--json"]);
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).totalFiles, 2);
+  });
+});
+
+test("5. one file over the configured file-count limit is a violation", () => {
+  fixture((dir) => {
+    write(dir, "a.txt");
+    write(dir, "b.txt");
+    const result = invoke(dir, ["--max-files", "1", "--json"]);
+    assert.equal(result.status, 1);
+    assert.ok(JSON.parse(result.stdout).violations.some((v) => v.type === "max-files"));
+  });
+});
+
+test("6. reaching 80 percent of the file-count limit warns without failing", () => {
+  fixture((dir) => {
+    for (let i = 0; i < 4; i += 1) write(dir, `${i}.txt`);
+    const result = invoke(dir, ["--max-files", "5", "--json"]);
+    assert.equal(result.status, 0);
+    assert.ok(JSON.parse(result.stdout).warnings.some((warning) => warning.includes("80%")));
+  });
+});
+
+test("7. .git contents are excluded by default", () => {
+  fixture((dir) => {
+    write(dir, ".git/config");
+    write(dir, "index.html");
+    const result = invoke(dir, ["--json"]);
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).totalFiles, 1);
+  });
+});
+
+test('8. --exclude "*.pmtiles" excludes matching files', () => {
+  fixture((dir) => {
+    write(dir, "tiles/map.pmtiles");
+    write(dir, "tiles/readme.txt");
+    const result = invoke(dir, ["--exclude", "*.pmtiles", "--json"]);
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).totalFiles, 1);
+    const recursive = invoke(dir, ["--exclude", "**/*.pmtiles", "--json"]);
+    assert.equal(recursive.status, 0);
+    assert.equal(JSON.parse(recursive.stdout).totalFiles, 1);
+  });
+});
+
+test("9. symbolic links are counted but not followed and produce a warning", () => {
+  fixture((dir) => {
+    write(dir, "real/data.txt", "payload");
+    symlinkSync(path.join(dir, "real"), path.join(dir, "linked-dir"), "dir");
+    const result = invoke(dir, ["--json"]);
+    assert.equal(result.status, 0);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.totalFiles, 2);
+    assert.ok(report.warnings.some((warning) => warning.includes("symbolic link")));
+  });
+});
+
+test("10. catalog has the specified fields and path-sorted files", () => {
+  fixture((dir) => {
+    write(dir, "z.txt");
+    write(dir, "a/b.txt");
+    const catalogPath = path.join(os.tmpdir(), `catalog-${process.pid}-${Date.now()}.json`);
+    try {
+      const result = invoke(dir, ["--catalog", catalogPath]);
+      assert.equal(result.status, 0, result.stderr);
+      const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+      assert.deepEqual(Object.keys(catalog), ["generatedAt", "totalFiles", "totalBytes", "files"]);
+      assert.deepEqual(catalog.files.map((file) => file.path), ["a/b.txt", "z.txt"]);
+      assert.deepEqual(Object.keys(catalog.files[0]), ["path", "size", "mtime"]);
+      assert.doesNotThrow(() => new Date(catalog.generatedAt).toISOString());
+      assert.ok(Number.isFinite(Date.parse(catalog.files[0].mtime)));
+    } finally {
+      rmSync(catalogPath, { force: true });
+    }
+  });
+});
+
+test("11. an in-tree catalog output is not counted in the scan", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    const catalog = path.join(dir, "catalog.json");
+    const result = invoke(dir, ["--catalog", catalog, "--json"]);
+    assert.equal(result.status, 0);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.totalFiles, 1);
+    assert.ok(report.messages.some((message) => message.includes("catalog output")));
+    assert.equal(statSync(catalog).isFile(), true);
+  });
+});
+
+test("12. a missing target directory exits with usage code 2", () => {
+  fixture((dir) => {
+    const missing = path.join(dir, "missing");
+    const result = invoke(missing);
+    assert.equal(result.status, 2);
+  });
+});
+
+test("13. limit violations do not also produce 80 percent warnings", () => {
+  fixture((dir) => {
+    write(dir, "too-large.txt", "12345");
+    write(dir, "other.txt", "x");
+    const result = invoke(dir, ["--max-file-size", "4", "--max-files", "1", "--json"]);
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stdout);
+    assert.ok(report.violations.some((violation) => violation.type === "max-file-size"));
+    assert.ok(report.violations.some((violation) => violation.type === "max-files"));
+    assert.ok(report.warnings.every((warning) => !warning.includes("80%")));
+  });
+});
+
+test("14. extension summary uses singular and plural file labels", () => {
+  fixture((dir) => {
+    write(dir, "one.txt");
+    const singular = invoke(dir);
+    assert.match(singular.stdout, /\.txt: 1 file,/);
+    write(dir, "two.txt");
+    const plural = invoke(dir);
+    assert.match(plural.stdout, /\.txt: 2 files,/);
+  });
+});
+
+
