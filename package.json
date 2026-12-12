@@ -1,6 +1,6 @@
 {
   "name": "static-site-preflight",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Preflight checks for static hosting deployments",
   "author": "soratochi",
   "repository": "git+https://github.com/soratochi/static-site-preflight.git",
@@ -20,13 +20,14 @@
     "static-site-preflight": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.ja.md"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod 755 dist/cli.js",
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/cli.js', 0o755))\"",
     "test": "npm run build && node --test"
   },
   "devDependencies": {

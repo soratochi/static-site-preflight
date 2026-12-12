@@ -120,10 +120,19 @@ test('8. --exclude "*.pmtiles" excludes matching files', () => {
   });
 });
 
-test("9. symbolic links are counted but not followed and produce a warning", () => {
+test("9. symbolic links are counted but not followed and produce a warning", (t) => {
   fixture((dir) => {
     write(dir, "real/data.txt", "payload");
-    symlinkSync(path.join(dir, "real"), path.join(dir, "linked-dir"), "dir");
+    try {
+      symlinkSync(path.join(dir, "real"), path.join(dir, "linked-dir"), "dir");
+    } catch (error) {
+      // Windows without Developer Mode or admin rights cannot create symlinks.
+      if (error.code === "EPERM") {
+        t.skip("symlink creation not permitted on this system");
+        return;
+      }
+      throw error;
+    }
     const result = invoke(dir, ["--json"]);
     assert.equal(result.status, 0);
     const report = JSON.parse(result.stdout);
