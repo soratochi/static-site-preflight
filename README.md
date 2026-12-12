@@ -49,6 +49,7 @@ Error: data/tiles.pmtiles is 31457280 bytes (limit 26214400).
 ```json
 {
   "preset": "cloudflare-free",
+  "platform": "generic",
   "limits": { "maxFileSize": 26214400, "maxFiles": 20000 },
   "totalFiles": 1284,
   "totalBytes": 48213577,
@@ -69,7 +70,8 @@ Error: data/tiles.pmtiles is 31457280 bytes (limit 26214400).
   "warnings": [
     "Largest file is at least 80% of the limit (data/tiles.pmtiles: 22548578/26214400 bytes)."
   ],
-  "messages": []
+  "messages": [],
+  "ignored": []
 }
 ```
 
@@ -83,7 +85,8 @@ npx static-site-preflight <dir> [options]
 
 ```sh
 npx static-site-preflight ./dist
-npx static-site-preflight ./dist --preset cloudflare-paid
+npx static-site-preflight ./dist --preset pages-free
+npx static-site-preflight ./dist --preset workers-paid
 npx static-site-preflight ./dist --max-file-size 1048576 --max-files 500
 npx static-site-preflight ./dist --exclude "*.pmtiles" --exclude "**/draft/**"
 npx static-site-preflight ./dist --catalog ./report/catalog.json
@@ -92,7 +95,7 @@ npx static-site-preflight ./dist --json --top 5
 
 | Option | Description |
 | --- | --- |
-| `--preset <name>` | `cloudflare-free` (default) or `cloudflare-paid`. |
+| `--preset <name>` | `pages-free`, `pages-paid`, `workers-free`, `workers-paid`, or the generic `cloudflare-free` (default) / `cloudflare-paid`. See [Presets](#presets). |
 | `--max-file-size <bytes\|25MiB>` | Override the per-file size limit. |
 | `--max-files <n>` | Override the file count limit. |
 | `--exclude <glob>` | Exclude matching files. Repeatable. Supports `*` and `**`. Patterns without `/` match the file name at any depth. |
@@ -102,16 +105,34 @@ npx static-site-preflight ./dist --json --top 5
 
 ### Presets
 
-| Preset | Max file size | Max files |
-| --- | --- | --- |
-| `cloudflare-free` | 25 MiB (26,214,400 bytes) | 20,000 |
-| `cloudflare-paid` | 25 MiB (26,214,400 bytes) | 100,000 |
+Every preset uses a 25 MiB (26,214,400 bytes) per-file limit. They differ in the file count limit and in which files are treated as "not uploaded".
 
-The paid file count limit assumes the corresponding Cloudflare setting is enabled on your project; this CLI does not verify that.
+| Preset | Max files | Files that are not counted |
+| --- | --- | --- |
+| `pages-free` | 20,000 | Same as `wrangler pages deploy`: root `_worker.js`, `_redirects`, `_headers`, `_routes.json`, `functions/`, `.wrangler/`, plus `.DS_Store`, `node_modules/`, `.git/` at any depth |
+| `pages-paid` | 100,000 | Same as `pages-free` |
+| `workers-free` | 20,000 | Same as Wrangler for Workers static assets: root `.assetsignore`, `_redirects`, `_headers`, plus everything matched by `.assetsignore` |
+| `workers-paid` | 100,000 | Same as `workers-free` |
+| `cloudflare-free` (default) | 20,000 | Root `.git/` only (v0.1 behavior) |
+| `cloudflare-paid` | 100,000 | Root `.git/` only (v0.1 behavior) |
+
+- `pages-paid` requires `PAGES_WRANGLER_MAJOR_VERSION=4` in your Pages project settings. `workers-paid` requires a Workers Paid plan and Wrangler 4.34.0 or later. The CLI cannot verify either, so it prints a reminder.
+- With a `workers-*` preset, files skipped by `--exclude` are skipped in addition to the Wrangler rules.
+
+### `.assetsignore`
+
+With a `workers-*` preset, the `.assetsignore` file at the root of the target directory is read with the same `.gitignore` syntax that Wrangler uses (`*`, `**`, `?`, `[...]`, `!` negation, trailing `/` for directories, leading `/` to anchor to the root). Files it ignores are not counted, and they are listed under `ignored` in the JSON output.
+
+Workers-specific checks:
+
+- If `.assetsignore` does not exist and the directory contains `_worker.js` (or anything whose path starts with `_worker.js`), Wrangler refuses to deploy so server code is not published by accident. This is reported as an error.
+- Unlike Pages, Wrangler does **not** skip `.git/` or `node_modules/` for Workers, so these are counted unless `.assetsignore` excludes them.
+
+With any other preset, an existing `.assetsignore` is not applied, and the CLI prints a note suggesting a `workers-*` preset.
 
 ### Behavior
 
-- Hidden files are scanned. Only the top-level `.git` directory is skipped.
+- Hidden files are scanned. Which files are skipped depends on the preset (see above).
 - Symbolic links are not followed; each link counts as one file and produces a warning.
 - Reaching 80% or more of a limit produces a warning only (it does not fail the run).
 
@@ -147,7 +168,7 @@ jobs:
       - run: npm run build
 
       - name: Preflight check
-        run: npx --yes static-site-preflight@0.1.1 ./dist --catalog ./preflight/catalog.json
+        run: npx --yes static-site-preflight@0.2.0 ./dist --preset pages-free --catalog ./preflight/catalog.json
 
       # Optional: keep the file list so you can compare builds later
       - uses: actions/upload-artifact@v4
@@ -160,14 +181,16 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.1.1`) keeps CI results reproducible.
+Pinning a version (`@0.2.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`).
 
 ## Limit sources
 
 - [Cloudflare Pages limits](https://developers.cloudflare.com/pages/platform/limits)
 - [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits)
+- [Increased static asset limits for Workers (changelog, 2025-09-02)](https://developers.cloudflare.com/changelog/post/2025-09-02-increased-static-asset-limits/)
+- [Workers static assets: ignoring assets](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets)
 
-Limits and sources last verified: **2026-12-12**.
+Limits and sources last verified: **2026-12-13**. The ignore rules follow the behavior of Wrangler 4.173.1.
 
 ## Development
 

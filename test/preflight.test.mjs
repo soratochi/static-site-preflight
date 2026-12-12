@@ -206,4 +206,90 @@ test("14. extension summary uses singular and plural file labels", () => {
   });
 });
 
+test("15. pages preset skips files that wrangler pages deploy does not upload", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    write(dir, "_headers");
+    write(dir, "_redirects");
+    write(dir, "_routes.json");
+    write(dir, "_worker.js");
+    write(dir, "functions/api.js");
+    write(dir, "node_modules/pkg/index.js");
+    write(dir, "assets/.DS_Store");
+    write(dir, ".git/config");
+    write(dir, ".wrangler/state.json");
+    write(dir, "docs/_headers");
+    const result = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.platform, "pages");
+    assert.equal(report.limits.maxFiles, 20000);
+    assert.equal(report.totalFiles, 2);
+    assert.ok(report.ignored.includes("functions/"));
+    assert.ok(report.ignored.includes("node_modules/"));
+    assert.ok(report.ignored.includes("assets/.DS_Store"));
+  });
+});
+
+test("16. workers preset applies .assetsignore with gitignore semantics", () => {
+  fixture((dir) => {
+    write(dir, ".assetsignore", "# comment\n*.map\ndrafts/\n!keep.map\n/root-only.txt\n");
+    write(dir, "index.html");
+    write(dir, "app.js.map");
+    write(dir, "keep.map");
+    write(dir, "drafts/a.html");
+    write(dir, "root-only.txt");
+    write(dir, "nested/root-only.txt");
+    write(dir, "_headers");
+    write(dir, "_redirects");
+    write(dir, ".git/config");
+    const result = invoke(dir, ["--preset", "workers-paid", "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.platform, "workers");
+    assert.equal(report.limits.maxFiles, 100000);
+    const catalogPaths = report.largestFiles.map((file) => file.path).sort();
+    assert.deepEqual(catalogPaths, [".git/config", "index.html", "keep.map", "nested/root-only.txt"]);
+    assert.ok(report.messages.some((message) => message.includes("Applied .assetsignore (4 patterns)")));
+    assert.ok(report.messages.some((message) => message.includes("Wrangler 4.34.0")));
+  });
+});
+
+test("17. workers preset fails on _worker.js without .assetsignore", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    write(dir, "_worker.js");
+    const result = invoke(dir, ["--preset", "workers-free", "--json"]);
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stdout);
+    assert.ok(report.violations.some((v) => v.type === "worker-js-asset" && v.path === "_worker.js"));
+    write(dir, ".assetsignore", "_worker.js\n");
+    const fixed = invoke(dir, ["--preset", "workers-free", "--json"]);
+    assert.equal(fixed.status, 0);
+    assert.equal(JSON.parse(fixed.stdout).totalFiles, 1);
+  });
+});
+
+test("18. legacy presets keep v0.1 behavior and hint about .assetsignore", () => {
+  fixture((dir) => {
+    write(dir, ".assetsignore", "*.map\n");
+    write(dir, "app.js.map");
+    write(dir, "_headers");
+    const result = invoke(dir, ["--json"]);
+    assert.equal(result.status, 0);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.preset, "cloudflare-free");
+    assert.equal(report.totalFiles, 3);
+    assert.ok(report.messages.some((message) => message.includes("did not apply it")));
+  });
+});
+
+test("19. an unknown preset exits with usage code 2", () => {
+  fixture((dir) => {
+    const result = invoke(dir, ["--preset", "netlify"]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /workers-free/);
+  });
+});
+
 

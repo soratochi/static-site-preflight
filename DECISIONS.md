@@ -17,3 +17,15 @@
 - 上限超過時は同じ指標の80%警告を抑止し、違反表示との重複を避ける。拡張子集計のファイル数は単数形・複数形を使い分ける。
 - npm公開ワークフローではnpmレジストリの個別バージョンURLを確認し、404だけを「未公開」と扱う。通信障害やその他のHTTPエラーを未公開と誤認して公開しないためである。
 - 公開時はタグ名と `package.json` のバージョンを厳密に照合し、すでに存在するバージョンは正常終了でスキップする。npm Trusted Publishingがprovenanceを自動生成するため、publish時に `--provenance` は付与しない。
+
+
+## v0.2.0
+
+- PagesとWorkersは上限値（25 MiB・20,000／100,000）が同じだが、Wranglerがアップロードしないファイルが異なる。そのため `pages-*` と `workers-*` プリセットを分け、違いは上限値ではなく除外ルールで表現する。除外ルールはWrangler 4.173.1の実装（Pagesは `wrangler pages deploy` のIGNORE_LIST、Workersは `.assetsignore` とルート直下の `.assetsignore`・`_redirects`・`_headers`）に合わせた。
+- 既存の `cloudflare-free` / `cloudflare-paid` は削除せず、v0.1と同じ動作（ルート直下の `.git` のみ除外）のまま既定値として残す。既定を変えると既存CIの結果が黙って変わるためである。
+- `.assetsignore` は `workers-*` でのみ適用する。Pagesは `.assetsignore` を読まないため、Pagesで適用すると実際のデプロイ対象とずれる。汎用プリセットで見つけた場合は適用せず、`workers-*` を勧める注意だけ出す。
+- `.assetsignore` の照合は依存ゼロ方針を保ってgitignore構文を自前実装した。Wranglerが使う `ignore@5.3.1` と同じ結果になることを、否定・ディレクトリ指定・アンカー・`**`・文字クラス・エスケープを含むパターンで差分比較して確認した。親ディレクトリが除外されたら配下は再包含できない（gitと同じ）ため、走査時に除外ディレクトリの中には入らない。
+- Workersでは `.git` を既定除外しない。Wrangler自身がWorkersでは除外しないため、実際にアップロードされるものを数える方が目的に合う。
+- `.assetsignore` が無いのに `_worker.js` で始まるパスがある場合、Wranglerはデプロイを拒否するため、上限違反と同じく終了コード1の違反（`worker-js-asset`）とする。
+- 有料プリセットのファイル数上限はPagesの環境変数やWranglerのバージョンに依存し、CLIからは検証できない。黙って通すと誤解を招くため、`--max-files` で上書きしていない場合は前提条件を `messages` に出す。
+- 除外したエントリはJSONの `ignored` に、ディレクトリは末尾 `/` 付きで1件として出す。除外ディレクトリ配下を走査しないため、配下のファイル数は数えない。

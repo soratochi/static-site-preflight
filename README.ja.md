@@ -49,6 +49,7 @@ Error: data/tiles.pmtiles is 31457280 bytes (limit 26214400).
 ```json
 {
   "preset": "cloudflare-free",
+  "platform": "generic",
   "limits": { "maxFileSize": 26214400, "maxFiles": 20000 },
   "totalFiles": 1284,
   "totalBytes": 48213577,
@@ -69,7 +70,8 @@ Error: data/tiles.pmtiles is 31457280 bytes (limit 26214400).
   "warnings": [
     "Largest file is at least 80% of the limit (data/tiles.pmtiles: 22548578/26214400 bytes)."
   ],
-  "messages": []
+  "messages": [],
+  "ignored": []
 }
 ```
 
@@ -83,7 +85,8 @@ npx static-site-preflight <dir> [options]
 
 ```sh
 npx static-site-preflight ./dist
-npx static-site-preflight ./dist --preset cloudflare-paid
+npx static-site-preflight ./dist --preset pages-free
+npx static-site-preflight ./dist --preset workers-paid
 npx static-site-preflight ./dist --max-file-size 1048576 --max-files 500
 npx static-site-preflight ./dist --exclude "*.pmtiles" --exclude "**/draft/**"
 npx static-site-preflight ./dist --catalog ./report/catalog.json
@@ -92,7 +95,7 @@ npx static-site-preflight ./dist --json --top 5
 
 | オプション | 説明 |
 | --- | --- |
-| `--preset <name>` | `cloudflare-free`（既定）または `cloudflare-paid`。 |
+| `--preset <name>` | `pages-free`・`pages-paid`・`workers-free`・`workers-paid`、または汎用の `cloudflare-free`（既定）・`cloudflare-paid`。[プリセット](#プリセット)を参照。 |
 | `--max-file-size <bytes\|25MiB>` | 1ファイルあたりの上限を上書きします。 |
 | `--max-files <n>` | ファイル数の上限を上書きします。 |
 | `--exclude <glob>` | 一致するファイルを除外します。複数指定可。`*` と `**` に対応。`/` を含まないパターンは階層を問わずファイル名に一致します。 |
@@ -102,16 +105,34 @@ npx static-site-preflight ./dist --json --top 5
 
 ### プリセット
 
-| プリセット | 1ファイル上限 | ファイル数上限 |
-| --- | --- | --- |
-| `cloudflare-free` | 25 MiB（26,214,400 bytes） | 20,000 |
-| `cloudflare-paid` | 25 MiB（26,214,400 bytes） | 100,000 |
+どのプリセットも1ファイル上限は25 MiB（26,214,400 bytes）です。違いはファイル数の上限と、「アップロードされない」として数えないファイルです。
 
-有料のファイル数上限はCloudflare側の設定が前提ですが、このCLIはその設定有無を検証しません。
+| プリセット | ファイル数上限 | 数えないファイル |
+| --- | --- | --- |
+| `pages-free` | 20,000 | `wrangler pages deploy` と同じ。ルートの `_worker.js`・`_redirects`・`_headers`・`_routes.json`・`functions/`・`.wrangler/` と、全階層の `.DS_Store`・`node_modules/`・`.git/` |
+| `pages-paid` | 100,000 | `pages-free` と同じ |
+| `workers-free` | 20,000 | WranglerのWorkers静的アセットと同じ。ルートの `.assetsignore`・`_redirects`・`_headers` と、`.assetsignore` に一致するもの |
+| `workers-paid` | 100,000 | `workers-free` と同じ |
+| `cloudflare-free`（既定） | 20,000 | ルートの `.git/` のみ（v0.1と同じ動作） |
+| `cloudflare-paid` | 100,000 | ルートの `.git/` のみ（v0.1と同じ動作） |
+
+- `pages-paid` はPagesプロジェクト設定で `PAGES_WRANGLER_MAJOR_VERSION=4` が必要です。`workers-paid` はWorkers Paidプランと Wrangler 4.34.0 以上が必要です。CLIはどちらも検証できないため、注意を表示します。
+- `--exclude` は各プリセットのルールに加えて適用されます。
+
+### `.assetsignore`
+
+`workers-*` プリセットでは、対象ディレクトリ直下の `.assetsignore` を、Wranglerと同じ `.gitignore` 構文（`*`・`**`・`?`・`[...]`・`!` による否定・末尾 `/` でディレクトリ指定・先頭 `/` でルート固定）で読みます。無視されたファイルは数えず、JSON出力の `ignored` に一覧を出します。
+
+Workers固有のチェック:
+
+- `.assetsignore` が無いのに `_worker.js`（パスが `_worker.js` で始まるもの）があると、サーバーコードの誤公開を防ぐためWranglerがデプロイを拒否します。これをエラーとして報告します。
+- Pagesと違い、WranglerはWorkersでは `.git/` や `node_modules/` を自動では除外**しません**。`.assetsignore` で除外しない限り数えます。
+
+それ以外のプリセットでは `.assetsignore` を適用せず、`workers-*` プリセットを勧める注意を表示します。
 
 ### 動作
 
-- 隠しファイルも走査します。除外するのはルート直下の `.git` のみです。
+- 隠しファイルも走査します。どのファイルを除外するかはプリセットによります（上記参照）。
 - シンボリックリンクは追跡せず、1ファイルとして数えて警告します。
 - 上限の80%以上の利用は警告のみで、失敗扱いにはしません。
 
@@ -147,7 +168,7 @@ jobs:
       - run: npm run build
 
       - name: Preflight check
-        run: npx --yes static-site-preflight@0.1.1 ./dist --catalog ./preflight/catalog.json
+        run: npx --yes static-site-preflight@0.2.0 ./dist --preset pages-free --catalog ./preflight/catalog.json
 
       # 任意: 後でビルド間比較できるようにファイル一覧を保存
       - uses: actions/upload-artifact@v4
@@ -160,14 +181,16 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-バージョンを固定（`@0.1.1`）するとCIの結果が再現しやすくなります。
+バージョンを固定（`@0.2.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。
 
 ## 上限値の出典
 
 - [Cloudflare Pages limits](https://developers.cloudflare.com/pages/platform/limits)
 - [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits)
+- [Increased static asset limits for Workers（changelog, 2025-09-02）](https://developers.cloudflare.com/changelog/post/2025-09-02-increased-static-asset-limits/)
+- [Workers static assets: ignoring assets](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets)
 
-上限値と出典を確認した日: **2026-12-12**。
+上限値と出典を確認した日: **2026-12-13**。除外ルールは Wrangler 4.173.1 の動作に合わせています。
 
 ## 開発
 

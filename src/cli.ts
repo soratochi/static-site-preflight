@@ -1,8 +1,39 @@
 #!/usr/bin/env node
-import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-type Preset = "cloudflare-free" | "cloudflare-paid";
+type Platform = "generic" | "pages" | "workers";
+
+const presets = {
+  "cloudflare-free": { platform: "generic", maxFiles: 20_000 },
+  "cloudflare-paid": { platform: "generic", maxFiles: 100_000 },
+  "pages-free": { platform: "pages", maxFiles: 20_000 },
+  "pages-paid": { platform: "pages", maxFiles: 100_000 },
+  "workers-free": { platform: "workers", maxFiles: 20_000 },
+  "workers-paid": { platform: "workers", maxFiles: 100_000 },
+} as const satisfies Record<string, { platform: Platform; maxFiles: number }>;
+
+type Preset = keyof typeof presets;
+
+const paidNotes: Partial<Record<Preset, string>> = {
+  "pages-paid": "The 100,000-file limit requires PAGES_WRANGLER_MAJOR_VERSION=4 in your Pages project settings.",
+  "workers-paid": "The 100,000-file limit requires a Workers Paid plan and Wrangler 4.34.0 or later.",
+};
+
+// Mirrors the IGNORE_LIST used by `wrangler pages deploy` (minimatch, matched against the relative path).
+const pagesRootIgnores = new Set(["_worker.js", "_redirects", "_headers", "_routes.json", "functions", ".wrangler"]);
+const pagesAnyDepthIgnores = new Set([".DS_Store", "node_modules", ".git"]);
+
+// Wrangler always skips these root files for Workers static assets before applying .assetsignore.
+const workersBuiltInIgnores = ["/.assetsignore", "/_redirects", "/_headers"];
+
+interface IgnoreRule {
+  expression: RegExp;
+  negate: boolean;
+  directoryOnly: boolean;
+}
+
+type PlatformFilter = (relativePath: string, isDirectory: boolean) => boolean;
 
 interface Options {
   target: string;
@@ -23,11 +54,11 @@ interface ScannedFile {
 }
 
 interface Violation {
-  type: "max-file-size" | "max-files";
+  type: "max-file-size" | "max-files" | "worker-js-asset";
   path?: string;
   size?: number;
-  limit: number;
-  actual: number;
+  limit?: number;
+  actual?: number;
 }
 
 const MiB = 1024 * 1024;
@@ -73,10 +104,10 @@ function parseArgs(args: string[]): Options {
     switch (arg) {
       case "--preset": {
         const selected = value(arg);
-        if (selected !== "cloudflare-free" && selected !== "cloudflare-paid") {
-          usage(`Unsupported preset: ${selected}`);
+        if (!Object.hasOwn(presets, selected)) {
+          usage(`Unsupported preset: ${selected}. Use one of: ${Object.keys(presets).join(", ")}`);
         }
-        preset = selected;
+        preset = selected as Preset;
         break;
       }
       case "--max-file-size":
@@ -145,17 +176,135 @@ function isWithin(parent: string, child: string): boolean {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
-function scan(directory: string, excluded: string[], catalogAbsolute?: string): ScannedFile[] {
+function ignoreGlobSource(pattern: string): string {
+  let source = "";
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index]!;
+    if (char === "\\" && index + 1 < pattern.length) {
+      index += 1;
+      source += pattern[index]!.replace(/[|\\{}()[\]^$+?.*]/g, "\\$&");
+    } else if (char === "*") {
+      if (pattern[index + 1] === "*") {
+        const atSegmentStart = index === 0 || pattern[index - 1] === "/";
+        const next = pattern[index + 2];
+        if (atSegmentStart && next === "/") {
+          source += "(?:.*/)?";
+          index += 2;
+          continue;
+        }
+        if (atSegmentStart && next === undefined) {
+          source += ".*";
+          index += 1;
+          continue;
+        }
+        index += 1;
+      }
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (char === "[") {
+      const end = pattern.indexOf("]", index + 2);
+      if (end === -1) {
+        source += "\\[";
+      } else {
+        let body = pattern.slice(index + 1, end);
+        if (body.startsWith("!")) body = `^${body.slice(1)}`;
+        source += `[${body.replace(/\\/g, "\\\\")}]`;
+        index = end;
+      }
+    } else {
+      source += char.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
+    }
+  }
+  return source;
+}
+
+/** Compiles .gitignore-style lines (the syntax Wrangler uses for .assetsignore). */
+function parseIgnoreRules(lines: string[]): IgnoreRule[] {
+  const rules: IgnoreRule[] = [];
+  for (const rawLine of lines) {
+    let line = rawLine.replace(/(^|[^\\])\s+$/, "$1");
+    if (line === "" || line.startsWith("#")) continue;
+    let negate = false;
+    if (line.startsWith("!")) {
+      negate = true;
+      line = line.slice(1);
+    }
+    let directoryOnly = false;
+    if (line.endsWith("/")) {
+      directoryOnly = true;
+      line = line.replace(/\/+$/, "");
+    }
+    if (line === "") continue;
+    const anchored = line.includes("/");
+    if (line.startsWith("/")) line = line.slice(1);
+    const body = ignoreGlobSource(line);
+    rules.push({
+      expression: new RegExp(anchored ? `^${body}$` : `^(?:.*/)?${body}$`),
+      negate,
+      directoryOnly,
+    });
+  }
+  return rules;
+}
+
+function ignoredByRules(rules: IgnoreRule[], relativePath: string, isDirectory: boolean): boolean {
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.directoryOnly && !isDirectory) continue;
+    if (rule.negate ? ignored : !ignored) {
+      if (rule.expression.test(relativePath)) ignored = !rule.negate;
+    }
+  }
+  return ignored;
+}
+
+function pagesIgnored(relativePath: string): boolean {
+  if (pagesRootIgnores.has(relativePath)) return true;
+  const segments = relativePath.split("/");
+  const name = segments.pop()!;
+  // minimatch's `**` does not cross dot-directories by default.
+  return pagesAnyDepthIgnores.has(name) && segments.every((segment) => !segment.startsWith("."));
+}
+
+function readAssetsIgnore(target: string): string[] | undefined {
+  let contents: Buffer;
+  try {
+    contents = readFileSync(path.join(target, ".assetsignore"));
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(contents);
+  } catch {
+    usage(".assetsignore must be UTF-8 encoded.");
+  }
+  if (text.includes("\0")) usage(".assetsignore must not contain null characters.");
+  return text.split(/\r?\n/);
+}
+
+function scan(
+  directory: string,
+  excluded: string[],
+  platformFilter: PlatformFilter,
+  platformIgnored: string[],
+  catalogAbsolute?: string,
+): ScannedFile[] {
   const files: ScannedFile[] = [];
   const walk = (current: string, relativeDirectory: string): void => {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
-      if (relativePath === ".git" || relativePath.startsWith(".git/")) continue;
-      if (isExcluded(relativePath, excluded)) continue;
       const absolutePath = path.join(current, entry.name);
+      const info = lstatSync(absolutePath);
+      if (platformFilter(relativePath, info.isDirectory())) {
+        platformIgnored.push(info.isDirectory() ? `${relativePath}/` : relativePath);
+        continue;
+      }
+      if (isExcluded(relativePath, excluded)) continue;
       if (catalogAbsolute && path.resolve(absolutePath) === catalogAbsolute) continue;
 
-      const info = lstatSync(absolutePath);
       if (info.isSymbolicLink()) {
         files.push({
           path: relativePath,
@@ -194,17 +343,45 @@ function main(): void {
   }
   if (!targetInfo.isDirectory()) usage(`Target is not a directory: ${options.target}`);
 
+  const { platform } = presets[options.preset];
   const maxFileSize = options.maxFileSize ?? 25 * MiB;
-  const maxFiles = options.maxFiles ?? (options.preset === "cloudflare-paid" ? 100_000 : 20_000);
+  const maxFiles = options.maxFiles ?? presets[options.preset].maxFiles;
   const catalogAbsolute = options.catalog ? path.resolve(options.catalog) : undefined;
   const catalogInsideTarget = catalogAbsolute !== undefined && isWithin(target, catalogAbsolute);
 
+  const messages: string[] = [];
+  let assetsIgnore: string[] | undefined;
+  try {
+    assetsIgnore = readAssetsIgnore(target);
+  } catch (error) {
+    usage(`Could not read .assetsignore: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let platformFilter: PlatformFilter;
+  if (platform === "pages") {
+    platformFilter = (relativePath) => pagesIgnored(relativePath);
+  } else if (platform === "workers") {
+    const rules = parseIgnoreRules([...workersBuiltInIgnores, ...(assetsIgnore ?? [])]);
+    platformFilter = (relativePath, isDirectory) => ignoredByRules(rules, relativePath, isDirectory);
+    if (assetsIgnore) {
+      messages.push(`Applied .assetsignore (${parseIgnoreRules(assetsIgnore).length} patterns).`);
+    }
+  } else {
+    platformFilter = (relativePath) => relativePath === ".git";
+    if (assetsIgnore) {
+      messages.push("Found .assetsignore but did not apply it; use --preset workers-free or workers-paid to apply it.");
+    }
+  }
+  const paidNote = paidNotes[options.preset];
+  if (paidNote && options.maxFiles === undefined) messages.push(paidNote);
+
+  const platformIgnored: string[] = [];
   let files: ScannedFile[];
   try {
-    files = scan(target, options.excludes, catalogInsideTarget ? catalogAbsolute : undefined);
+    files = scan(target, options.excludes, platformFilter, platformIgnored, catalogInsideTarget ? catalogAbsolute : undefined);
   } catch (error) {
     usage(`Could not scan target: ${error instanceof Error ? error.message : String(error)}`);
   }
+  platformIgnored.sort();
 
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
   const largestFiles = [...files]
@@ -238,6 +415,12 @@ function main(): void {
       actual: files.length,
     });
   }
+  if (platform === "workers" && assetsIgnore === undefined) {
+    // Wrangler refuses to upload anything starting with `_worker.js` when no .assetsignore exists.
+    for (const file of files.filter((entry) => entry.path.startsWith("_worker.js"))) {
+      violations.push({ type: "worker-js-asset", path: file.path });
+    }
+  }
 
   const warnings: string[] = [];
   if (files.length <= maxFiles && files.length >= maxFiles * 0.8) {
@@ -254,11 +437,18 @@ function main(): void {
     warnings.push(`symbolic link counted without following: ${file.path}`);
   }
 
-  const messages = catalogInsideTarget
-    ? [`Excluded catalog output from scan: ${path.relative(target, catalogAbsolute!).split(path.sep).join("/") || path.basename(catalogAbsolute!)}`]
-    : [];
+  if (catalogInsideTarget) {
+    messages.push(`Excluded catalog output from scan: ${path.relative(target, catalogAbsolute!).split(path.sep).join("/") || path.basename(catalogAbsolute!)}`);
+  }
+  if (platform !== "generic" && platformIgnored.length > 0) {
+    const label = platform === "pages" ? "Pages" : "Workers";
+    const shown = platformIgnored.slice(0, 5).join(", ");
+    const more = platformIgnored.length > 5 ? `, and ${platformIgnored.length - 5} more` : "";
+    messages.push(`Not uploaded by ${label} rules: ${shown}${more}`);
+  }
   const report = {
     preset: options.preset,
+    platform,
     limits: { maxFileSize, maxFiles },
     totalFiles: files.length,
     totalBytes,
@@ -267,6 +457,7 @@ function main(): void {
     violations,
     warnings,
     messages,
+    ignored: platform === "generic" ? [] : platformIgnored,
   };
 
   if (options.catalog) {
@@ -320,6 +511,10 @@ function printHuman(
   for (const violation of violations) {
     if (violation.type === "max-file-size") {
       process.stdout.write(`Error: ${violation.path} is ${violation.size} bytes (limit ${violation.limit}).\n`);
+    } else if (violation.type === "worker-js-asset") {
+      process.stdout.write(
+        `Error: ${violation.path} would be uploaded as a public asset. Wrangler refuses this unless an .assetsignore file exists; add "_worker.js" to .assetsignore or remove it.\n`,
+      );
     } else {
       process.stdout.write(`Error: file count ${violation.actual} exceeds limit ${violation.limit}.\n`);
     }
