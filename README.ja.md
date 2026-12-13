@@ -100,6 +100,8 @@ npx static-site-preflight ./dist --json --top 5
 | `--max-files <n>` | ファイル数の上限を上書きします。 |
 | `--exclude <glob>` | 一致するファイルを除外します。複数指定可。`*` と `**` に対応。`/` を含まないパターンは階層を問わずファイル名に一致します。 |
 | `--catalog <path>` | 走査した全ファイル（パス・サイズ・更新日時）のJSON一覧を出力します。対象ディレクトリ内に出力する場合は自身を集計から除外します。 |
+| `--compare <path>` | 前回ビルドで `--catalog` が出力した一覧と比較します。[前回ビルドとの比較](#前回ビルドとの比較)を参照。 |
+| `--max-growth <bytes\|N%>` | 前回からの合計サイズの増加がこの値を超えたら失敗（終了コード `1`）にします。`--compare` が必要です。 |
 | `--json` | JSON結果オブジェクトだけを標準出力に出します。 |
 | `--top <n>` | 表示する最大ファイルの件数（既定 `10`）。 |
 | `-h`, `--help` | ヘルプを表示して終了します。 |
@@ -132,6 +134,33 @@ Workers固有のチェック:
 
 それ以外のプリセットでは `.assetsignore` を適用せず、`workers-*` プリセットを勧める注意を表示します。
 
+### 前回ビルドとの比較
+
+`--catalog` で一覧を保存しておき、次のビルドで `--compare` に渡すと、何が変わったかを表示します。
+
+```text
+$ npx static-site-preflight ./dist --compare ./previous.json --max-growth 10% --top 3
+...
+Compared with previous build (2026-12-12T21:40:14.214Z):
+  Files: 1284 -> 1290 (+6)
+  Total size: 48213577 -> 52107881 bytes (+3894304, +8.08%)
+  Added: 6 files, +3145728 bytes
+    data/tiles-2027.pmtiles - 2097152 bytes
+    assets/hero-2.webp - 524288 bytes
+    assets/hero-3.webp - 524288 bytes
+  Removed: 0 files, 0 bytes
+  Changed: 2 files, +748576 bytes
+    assets/app-4f2a91.js - 1048576 -> 1597152 bytes (+548576)
+    data/index.json - 524288 -> 724288 bytes (+200000)
+Preflight passed.
+```
+
+- ファイルはパスで対応付けます。サイズが違うものを「変更」とし、`mtime` はビルドのたびに変わるため見ません。
+- 各一覧には `--top` 件までを表示します（大きい順、変更は増減の大きい順）。JSON出力では `comparison` に同じ内容を、件数とバイト合計つきで出します。
+- `--max-growth` はバイト数（`500000`）か割合（`10%`）で指定します。前回が空のビルドだと割合を計算できないため、失敗にせず警告を出します。
+- `--compare` と `--catalog` は同じファイルを指定できます。前回の一覧を読んでから新しい一覧を書き込みます。
+- 比較するビルド同士は、同じプリセットと `--exclude` でチェックしてください。そうでないと、片方だけで除外されたファイルが追加・削除として出ます。
+
 ### 動作
 
 - 隠しファイルも走査します。どのファイルを除外するかはプリセットによります（上記参照）。
@@ -148,7 +177,7 @@ Workers固有のチェック:
 
 ## GitHub Actions
 
-ビルドとデプロイの間にチェックを挟みます。上限違反があると終了コード `1` でジョブが止まり、デプロイは実行されません。
+ビルドとデプロイの間にチェックを挟みます。上限違反があると終了コード `1` でジョブが止まり、デプロイは実行されません。この例では前回の一覧をActionsのキャッシュに保存し、直前に成功したビルドと比較します。
 
 ```yaml
 name: Deploy
@@ -169,21 +198,33 @@ jobs:
       - run: npm ci
       - run: npm run build
 
-      - name: Preflight check
-        run: npx --yes static-site-preflight@0.2.1 ./dist --preset pages-free --catalog ./preflight/catalog.json
-
-      # 任意: 後でビルド間比較できるようにファイル一覧を保存
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Restore previous catalog
+        uses: actions/cache/restore@v4
         with:
-          name: preflight-catalog
           path: preflight/catalog.json
+          key: preflight-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: preflight-${{ github.ref_name }}-
+
+      - name: Preflight check
+        run: |
+          COMPARE=""
+          if [ -f preflight/catalog.json ]; then
+            COMPARE="--compare preflight/catalog.json --max-growth 10%"
+          fi
+          npx --yes static-site-preflight@0.3.0 ./dist --preset pages-free \
+            --catalog preflight/catalog.json $COMPARE
+
+      - name: Save catalog for the next build
+        uses: actions/cache/save@v4
+        with:
+          path: preflight/catalog.json
+          key: preflight-${{ github.ref_name }}-${{ github.sha }}
 
       # - name: Deploy
       #   run: npx wrangler deploy
 ```
 
-バージョンを固定（`@0.2.1`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。
+バージョンを固定（`@0.3.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。保存ステップはチェックが通ったときだけ実行されるので、失敗したビルドで比較の基準が置き換わることはありません。
 
 ## 上限値の出典
 

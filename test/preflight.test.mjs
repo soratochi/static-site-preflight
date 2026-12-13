@@ -324,4 +324,84 @@ test("22. usage errors point to --help", () => {
   assert.match(result.stderr, /--help/);
 });
 
+test("23. --compare reports added, removed, and changed files against a previous catalog", () => {
+  fixture((dir) => {
+    const site = path.join(dir, "site");
+    const previous = path.join(dir, "previous.json");
+    write(site, "index.html", "1234");
+    write(site, "app.js", "12345678");
+    write(site, "old.css", "123");
+    assert.equal(invoke(site, ["--catalog", previous]).status, 0);
+
+    write(site, "app.js", "123456789012");
+    write(site, "new.pmtiles", "123456");
+    rmSync(path.join(site, "old.css"));
+    const result = invoke(site, ["--compare", previous, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const { comparison } = JSON.parse(result.stdout);
+    assert.deepEqual(comparison.previous.totalFiles, 3);
+    assert.equal(comparison.previous.totalBytes, 15);
+    assert.equal(comparison.totalFilesDelta, 0);
+    assert.equal(comparison.totalBytesDelta, 7);
+    assert.equal(comparison.totalBytesChangePercent, 46.67);
+    assert.deepEqual(comparison.added, { count: 1, bytes: 6, files: [{ path: "new.pmtiles", size: 6 }] });
+    assert.deepEqual(comparison.removed, { count: 1, bytes: 3, files: [{ path: "old.css", size: 3 }] });
+    assert.deepEqual(comparison.changed, {
+      count: 1,
+      bytesDelta: 4,
+      files: [{ path: "app.js", previousSize: 8, size: 12, delta: 4 }],
+    });
+
+    const human = invoke(site, ["--compare", previous]);
+    assert.match(human.stdout, /Total size: 15 -> 22 bytes \(\+7, \+46\.67%\)/);
+    assert.match(human.stdout, /app\.js - 8 -> 12 bytes \(\+4\)/);
+    assert.match(human.stdout, /Removed: 1 file, -3 bytes/);
+  });
+});
+
+test("24. --max-growth fails only when growth exceeds the limit", () => {
+  fixture((dir) => {
+    const site = path.join(dir, "site");
+    const previous = path.join(dir, "previous.json");
+    write(site, "a.bin", "1234567890");
+    invoke(site, ["--catalog", previous]);
+    write(site, "a.bin", "123456789012");
+
+    assert.equal(invoke(site, ["--compare", previous, "--max-growth", "2"]).status, 0);
+    assert.equal(invoke(site, ["--compare", previous, "--max-growth", "20%"]).status, 0);
+    const bytes = invoke(site, ["--compare", previous, "--max-growth", "1", "--json"]);
+    assert.equal(bytes.status, 1);
+    assert.ok(JSON.parse(bytes.stdout).violations.some((v) => v.type === "max-growth" && v.unit === "bytes" && v.actual === 2));
+    const percent = invoke(site, ["--compare", previous, "--max-growth", "19.9%"]);
+    assert.equal(percent.status, 1);
+    assert.match(percent.stdout, /grew by 20% since the previous build \(limit 19\.9%\)/);
+  });
+});
+
+test("25. --compare and --catalog may point to the same file, and in-tree catalogs are not counted", () => {
+  fixture((dir) => {
+    write(dir, "index.html", "12");
+    const catalog = path.join(dir, "catalog.json");
+    assert.equal(invoke(dir, ["--catalog", catalog]).status, 0);
+    write(dir, "extra.html", "123");
+    const result = invoke(dir, ["--compare", catalog, "--catalog", catalog, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.totalFiles, 2);
+    assert.equal(report.comparison.added.count, 1);
+    assert.equal(JSON.parse(readFileSync(catalog, "utf8")).totalFiles, 2);
+  });
+});
+
+test("26. invalid --compare input and --max-growth without --compare exit with code 2", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    const bad = path.join(dir, "bad.json");
+    writeFileSync(bad, "{\"files\": [{\"path\": 1}]}");
+    assert.equal(invoke(dir, ["--compare", path.join(dir, "missing.json")]).status, 2);
+    assert.equal(invoke(dir, ["--compare", bad]).status, 2);
+    assert.equal(invoke(dir, ["--max-growth", "10%"]).status, 2);
+  });
+});
+
 

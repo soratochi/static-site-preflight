@@ -42,6 +42,8 @@ interface Options {
   maxFiles?: number;
   excludes: string[];
   catalog?: string;
+  compare?: string;
+  maxGrowth?: GrowthLimit;
   json: boolean;
   top: number;
 }
@@ -54,11 +56,27 @@ interface ScannedFile {
 }
 
 interface Violation {
-  type: "max-file-size" | "max-files" | "worker-js-asset";
+  type: "max-file-size" | "max-files" | "worker-js-asset" | "max-growth";
   path?: string;
   size?: number;
   limit?: number;
   actual?: number;
+  unit?: "bytes" | "percent";
+}
+
+interface GrowthLimit {
+  value: number;
+  unit: "bytes" | "percent";
+}
+
+interface CatalogEntry {
+  path: string;
+  size: number;
+}
+
+interface PreviousCatalog {
+  generatedAt: string | null;
+  files: CatalogEntry[];
 }
 
 const MiB = 1024 * 1024;
@@ -83,6 +101,8 @@ Options:
   --max-files <n>          Override the file count limit
   --exclude <glob>         Exclude matching files (repeatable; supports * and **)
   --catalog <path>         Write a JSON list of all scanned files
+  --compare <path>         Compare with a catalog from a previous build
+  --max-growth <bytes|N%>  Fail if total size grew by more than this (needs --compare)
   --json                   Print only the JSON result to stdout
   --top <n>                Number of largest files to show (default: 10)
   -h, --help               Show this help
@@ -119,6 +139,12 @@ function parseFileSize(value: string): number {
   return parseInteger(value, "--max-file-size", true);
 }
 
+function parseGrowth(value: string): GrowthLimit {
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(value);
+  if (percent) return { value: Number(percent[1]), unit: "percent" };
+  return { value: parseInteger(value, "--max-growth", true), unit: "bytes" };
+}
+
 function parseArgs(args: string[]): Options {
   if (args.includes("--help") || args.includes("-h")) {
     process.stdout.write(helpText);
@@ -134,6 +160,8 @@ function parseArgs(args: string[]): Options {
   let maxFileSize: number | undefined;
   let maxFiles: number | undefined;
   let catalog: string | undefined;
+  let compare: string | undefined;
+  let maxGrowth: GrowthLimit | undefined;
   let json = false;
   let top = 10;
 
@@ -166,6 +194,12 @@ function parseArgs(args: string[]): Options {
       case "--catalog":
         catalog = value(arg);
         break;
+      case "--compare":
+        compare = value(arg);
+        break;
+      case "--max-growth":
+        maxGrowth = parseGrowth(value(arg));
+        break;
       case "--top":
         top = parseInteger(value(arg), arg, true);
         break;
@@ -179,7 +213,8 @@ function parseArgs(args: string[]): Options {
   }
 
   if (positional.length !== 1) usage("Provide exactly one target directory.");
-  return { target: positional[0]!, preset, maxFileSize, maxFiles, excludes, catalog, json, top };
+  if (maxGrowth && compare === undefined) usage("--max-growth requires --compare.");
+  return { target: positional[0]!, preset, maxFileSize, maxFiles, excludes, catalog, compare, maxGrowth, json, top };
 }
 
 function globRegex(pattern: string): RegExp {
@@ -329,12 +364,80 @@ function readAssetsIgnore(target: string): string[] | undefined {
   return text.split(/\r?\n/);
 }
 
+function readPreviousCatalog(file: string): PreviousCatalog {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    usage(`Could not read comparison catalog ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const record = parsed as { generatedAt?: unknown; files?: unknown };
+  if (typeof parsed !== "object" || parsed === null || !Array.isArray(record.files)) {
+    usage(`Comparison catalog ${file} is not a catalog file (missing "files" array).`);
+  }
+  const files: CatalogEntry[] = [];
+  for (const entry of record.files as unknown[]) {
+    const item = entry as { path?: unknown; size?: unknown };
+    if (
+      typeof entry !== "object" || entry === null ||
+      typeof item.path !== "string" ||
+      typeof item.size !== "number" || !Number.isSafeInteger(item.size) || item.size < 0
+    ) {
+      usage(`Comparison catalog ${file} has an invalid file entry.`);
+    }
+    files.push({ path: item.path, size: item.size });
+  }
+  return { generatedAt: typeof record.generatedAt === "string" ? record.generatedAt : null, files };
+}
+
+function byPath(left: { path: string }, right: { path: string }): number {
+  return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+}
+
+function compareBuilds(previous: PreviousCatalog, current: ScannedFile[], top: number) {
+  const before = new Map(previous.files.map((file) => [file.path, file.size]));
+  const after = new Map(current.map((file) => [file.path, file.size]));
+  const added: CatalogEntry[] = [];
+  const removed: CatalogEntry[] = [];
+  const changed: { path: string; previousSize: number; size: number; delta: number }[] = [];
+  for (const [filePath, size] of after) {
+    const previousSize = before.get(filePath);
+    if (previousSize === undefined) added.push({ path: filePath, size });
+    else if (previousSize !== size) changed.push({ path: filePath, previousSize, size, delta: size - previousSize });
+  }
+  for (const [filePath, size] of before) {
+    if (!after.has(filePath)) removed.push({ path: filePath, size });
+  }
+  added.sort((left, right) => right.size - left.size || byPath(left, right));
+  removed.sort((left, right) => right.size - left.size || byPath(left, right));
+  changed.sort((left, right) => Math.abs(right.delta) - Math.abs(left.delta) || byPath(left, right));
+
+  const previousBytes = previous.files.reduce((total, file) => total + file.size, 0);
+  const currentBytes = current.reduce((total, file) => total + file.size, 0);
+  const totalBytesDelta = currentBytes - previousBytes;
+  return {
+    previous: { generatedAt: previous.generatedAt, totalFiles: previous.files.length, totalBytes: previousBytes },
+    totalFilesDelta: current.length - previous.files.length,
+    totalBytesDelta,
+    totalBytesChangePercent: previousBytes === 0 ? null : Math.round((totalBytesDelta / previousBytes) * 10_000) / 100,
+    added: { count: added.length, bytes: added.reduce((t, f) => t + f.size, 0), files: added.slice(0, top) },
+    removed: { count: removed.length, bytes: removed.reduce((t, f) => t + f.size, 0), files: removed.slice(0, top) },
+    changed: { count: changed.length, bytesDelta: changed.reduce((t, f) => t + f.delta, 0), files: changed.slice(0, top) },
+  };
+}
+
+type Comparison = ReturnType<typeof compareBuilds>;
+
+function signed(value: number): string {
+  return value > 0 ? `+${value}` : String(value);
+}
+
 function scan(
   directory: string,
   excluded: string[],
   platformFilter: PlatformFilter,
   platformIgnored: string[],
-  catalogAbsolute?: string,
+  skipAbsolute: string[],
 ): ScannedFile[] {
   const files: ScannedFile[] = [];
   const walk = (current: string, relativeDirectory: string): void => {
@@ -347,7 +450,7 @@ function scan(
         continue;
       }
       if (isExcluded(relativePath, excluded)) continue;
-      if (catalogAbsolute && path.resolve(absolutePath) === catalogAbsolute) continue;
+      if (skipAbsolute.length > 0 && skipAbsolute.includes(path.resolve(absolutePath))) continue;
 
       if (info.isSymbolicLink()) {
         files.push({
@@ -392,6 +495,10 @@ function main(): void {
   const maxFiles = options.maxFiles ?? presets[options.preset].maxFiles;
   const catalogAbsolute = options.catalog ? path.resolve(options.catalog) : undefined;
   const catalogInsideTarget = catalogAbsolute !== undefined && isWithin(target, catalogAbsolute);
+  const compareAbsolute = options.compare ? path.resolve(options.compare) : undefined;
+  const compareInsideTarget = compareAbsolute !== undefined && isWithin(target, compareAbsolute);
+  // Read the previous catalog before anything is written, so --catalog and --compare may share a path.
+  const previousCatalog = compareAbsolute ? readPreviousCatalog(compareAbsolute) : undefined;
 
   const messages: string[] = [];
   let assetsIgnore: string[] | undefined;
@@ -420,8 +527,12 @@ function main(): void {
 
   const platformIgnored: string[] = [];
   let files: ScannedFile[];
+  const skipAbsolute = [
+    ...(catalogInsideTarget ? [catalogAbsolute!] : []),
+    ...(compareInsideTarget ? [compareAbsolute!] : []),
+  ];
   try {
-    files = scan(target, options.excludes, platformFilter, platformIgnored, catalogInsideTarget ? catalogAbsolute : undefined);
+    files = scan(target, options.excludes, platformFilter, platformIgnored, skipAbsolute);
   } catch (error) {
     usage(`Could not scan target: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -481,6 +592,25 @@ function main(): void {
     warnings.push(`symbolic link counted without following: ${file.path}`);
   }
 
+  const comparison = previousCatalog ? compareBuilds(previousCatalog, files, options.top) : undefined;
+  if (comparison && options.maxGrowth) {
+    const { value, unit } = options.maxGrowth;
+    if (unit === "bytes") {
+      if (comparison.totalBytesDelta > value) {
+        violations.push({ type: "max-growth", unit, limit: value, actual: comparison.totalBytesDelta });
+      }
+    } else if (comparison.totalBytesChangePercent === null) {
+      if (comparison.totalBytesDelta > 0) {
+        warnings.push("Cannot check --max-growth as a percentage because the previous build was empty.");
+      }
+    } else if (comparison.totalBytesChangePercent > value) {
+      violations.push({ type: "max-growth", unit, limit: value, actual: comparison.totalBytesChangePercent });
+    }
+  }
+
+  if (compareInsideTarget && compareAbsolute !== catalogAbsolute) {
+    messages.push(`Excluded comparison catalog from scan: ${path.relative(target, compareAbsolute!).split(path.sep).join("/")}`);
+  }
   if (catalogInsideTarget) {
     messages.push(`Excluded catalog output from scan: ${path.relative(target, catalogAbsolute!).split(path.sep).join("/") || path.basename(catalogAbsolute!)}`);
   }
@@ -502,6 +632,7 @@ function main(): void {
     warnings,
     messages,
     ignored: platform === "generic" ? [] : platformIgnored,
+    ...(comparison ? { comparison } : {}),
   };
 
   if (options.catalog) {
@@ -522,7 +653,7 @@ function main(): void {
   if (options.json) {
     process.stdout.write(`${JSON.stringify(report)}\n`);
   } else {
-    printHuman(report, messages, warnings, violations, largestFiles, extensions);
+    printHuman(report, messages, warnings, violations, largestFiles, extensions, comparison);
   }
   process.exitCode = violations.length > 0 ? 1 : 0;
 }
@@ -538,6 +669,7 @@ function printHuman(
   violations: Violation[],
   largestFiles: ScannedFile[],
   extensions: { extension: string; count: number; size: number }[],
+  comparison?: Comparison,
 ): void {
   process.stdout.write(`Files: ${report.totalFiles} / ${report.limits.maxFiles}\n`);
   process.stdout.write(`Total size: ${report.totalBytes} bytes\n`);
@@ -550,6 +682,22 @@ function printHuman(
     const fileLabel = item.count === 1 ? "file" : "files";
     process.stdout.write(`  ${item.extension}: ${item.count} ${fileLabel}, ${item.size} bytes\n`);
   }
+  if (comparison) {
+    const { previous } = comparison;
+    const percent = comparison.totalBytesChangePercent === null ? "" : `, ${signed(comparison.totalBytesChangePercent)}%`;
+    const count = (n: number): string => `${n} ${n === 1 ? "file" : "files"}`;
+    process.stdout.write(`Compared with previous build${previous.generatedAt ? ` (${previous.generatedAt})` : ""}:\n`);
+    process.stdout.write(`  Files: ${previous.totalFiles} -> ${report.totalFiles} (${signed(comparison.totalFilesDelta)})\n`);
+    process.stdout.write(`  Total size: ${previous.totalBytes} -> ${report.totalBytes} bytes (${signed(comparison.totalBytesDelta)}${percent})\n`);
+    process.stdout.write(`  Added: ${count(comparison.added.count)}, ${signed(comparison.added.bytes)} bytes\n`);
+    for (const file of comparison.added.files) process.stdout.write(`    ${file.path} - ${file.size} bytes\n`);
+    process.stdout.write(`  Removed: ${count(comparison.removed.count)}, ${signed(-comparison.removed.bytes)} bytes\n`);
+    for (const file of comparison.removed.files) process.stdout.write(`    ${file.path} - ${file.size} bytes\n`);
+    process.stdout.write(`  Changed: ${count(comparison.changed.count)}, ${signed(comparison.changed.bytesDelta)} bytes\n`);
+    for (const file of comparison.changed.files) {
+      process.stdout.write(`    ${file.path} - ${file.previousSize} -> ${file.size} bytes (${signed(file.delta)})\n`);
+    }
+  }
   for (const message of messages) process.stdout.write(`Note: ${message}\n`);
   for (const warning of warnings) process.stdout.write(`Warning: ${warning}\n`);
   for (const violation of violations) {
@@ -559,6 +707,10 @@ function printHuman(
       process.stdout.write(
         `Error: ${violation.path} would be uploaded as a public asset. Wrangler refuses this unless an .assetsignore file exists; add "_worker.js" to .assetsignore or remove it.\n`,
       );
+    } else if (violation.type === "max-growth") {
+      const actual = violation.unit === "percent" ? `${violation.actual}%` : `${violation.actual} bytes`;
+      const limit = violation.unit === "percent" ? `${violation.limit}%` : `${violation.limit} bytes`;
+      process.stdout.write(`Error: total size grew by ${actual} since the previous build (limit ${limit}).\n`);
     } else {
       process.stdout.write(`Error: file count ${violation.actual} exceeds limit ${violation.limit}.\n`);
     }

@@ -100,6 +100,8 @@ npx static-site-preflight ./dist --json --top 5
 | `--max-files <n>` | Override the file count limit. |
 | `--exclude <glob>` | Exclude matching files. Repeatable. Supports `*` and `**`. Patterns without `/` match the file name at any depth. |
 | `--catalog <path>` | Write a JSON list of every scanned file (path, size, mtime). If the path is inside the target directory, the catalog itself is excluded from the scan. |
+| `--compare <path>` | Compare with a catalog written by `--catalog` in a previous build. See [Comparing with the previous build](#comparing-with-the-previous-build). |
+| `--max-growth <bytes\|N%>` | Fail (exit `1`) if the total size grew by more than this since the previous build. Requires `--compare`. |
 | `--json` | Print only the JSON result object to stdout. |
 | `--top <n>` | Number of largest files to show (default `10`). |
 | `-h`, `--help` | Show help and exit. |
@@ -132,6 +134,33 @@ Workers-specific checks:
 
 With any other preset, an existing `.assetsignore` is not applied, and the CLI prints a note suggesting a `workers-*` preset.
 
+### Comparing with the previous build
+
+Save a catalog with `--catalog`, then pass it to `--compare` on the next build to see what changed:
+
+```text
+$ npx static-site-preflight ./dist --compare ./previous.json --max-growth 10% --top 3
+...
+Compared with previous build (2026-12-12T21:40:14.214Z):
+  Files: 1284 -> 1290 (+6)
+  Total size: 48213577 -> 52107881 bytes (+3894304, +8.08%)
+  Added: 6 files, +3145728 bytes
+    data/tiles-2027.pmtiles - 2097152 bytes
+    assets/hero-2.webp - 524288 bytes
+    assets/hero-3.webp - 524288 bytes
+  Removed: 0 files, 0 bytes
+  Changed: 2 files, +748576 bytes
+    assets/app-4f2a91.js - 1048576 -> 1597152 bytes (+548576)
+    data/index.json - 524288 -> 724288 bytes (+200000)
+Preflight passed.
+```
+
+- Files are matched by path. A file counts as changed when its size differs; `mtime` is ignored because every build rewrites it.
+- The per-section lists show the top `--top` entries (largest first, or largest change first). The JSON output has the same data under `comparison`, with full counts and byte totals.
+- `--max-growth` takes bytes (`500000`) or a percentage (`10%`). A percentage cannot be computed when the previous build was empty; in that case the CLI warns instead of failing.
+- `--compare` and `--catalog` can point to the same file. The previous catalog is read before the new one is written.
+- Compare builds checked with the same preset and `--exclude` options; otherwise files skipped by one run show up as added or removed.
+
 ### Behavior
 
 - Hidden files are scanned. Which files are skipped depends on the preset (see above).
@@ -148,7 +177,7 @@ With any other preset, an existing `.assetsignore` is not applied, and the CLI p
 
 ## GitHub Actions
 
-Run the check between your build and deploy steps. A violation exits with code `1` and stops the job before anything is deployed.
+Run the check between your build and deploy steps. A violation exits with code `1` and stops the job before anything is deployed. This example also keeps the previous catalog in the Actions cache so each build is compared with the last successful one.
 
 ```yaml
 name: Deploy
@@ -169,21 +198,33 @@ jobs:
       - run: npm ci
       - run: npm run build
 
-      - name: Preflight check
-        run: npx --yes static-site-preflight@0.2.1 ./dist --preset pages-free --catalog ./preflight/catalog.json
-
-      # Optional: keep the file list so you can compare builds later
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Restore previous catalog
+        uses: actions/cache/restore@v4
         with:
-          name: preflight-catalog
           path: preflight/catalog.json
+          key: preflight-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: preflight-${{ github.ref_name }}-
+
+      - name: Preflight check
+        run: |
+          COMPARE=""
+          if [ -f preflight/catalog.json ]; then
+            COMPARE="--compare preflight/catalog.json --max-growth 10%"
+          fi
+          npx --yes static-site-preflight@0.3.0 ./dist --preset pages-free \
+            --catalog preflight/catalog.json $COMPARE
+
+      - name: Save catalog for the next build
+        uses: actions/cache/save@v4
+        with:
+          path: preflight/catalog.json
+          key: preflight-${{ github.ref_name }}-${{ github.sha }}
 
       # - name: Deploy
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.2.1`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`).
+Pinning a version (`@0.3.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
 
 ## Limit sources
 

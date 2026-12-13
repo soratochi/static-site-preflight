@@ -1,6 +1,6 @@
 {
   "name": "static-site-preflight",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Preflight checks for static hosting deployments",
   "author": "soratochi",
   "repository": "git+https://github.com/soratochi/static-site-preflight.git",
