@@ -55,13 +55,20 @@ interface ScannedFile {
   symbolicLink: boolean;
 }
 
+interface ConfigIssue {
+  line?: number;
+  message: string;
+}
+
 interface Violation {
-  type: "max-file-size" | "max-files" | "worker-js-asset" | "max-growth";
+  type: "max-file-size" | "max-files" | "worker-js-asset" | "max-growth" | "headers-invalid" | "redirects-invalid";
   path?: string;
   size?: number;
   limit?: number;
   actual?: number;
   unit?: "bytes" | "percent";
+  line?: number;
+  message?: string;
 }
 
 interface GrowthLimit {
@@ -81,6 +88,11 @@ interface PreviousCatalog {
 
 const MiB = 1024 * 1024;
 const exitUsage = 2;
+const maxConfigLineLength = 2000;
+const maxHeaderRules = 100;
+const maxStaticRedirectRules = 2000;
+const maxDynamicRedirectRules = 100;
+const permittedRedirectStatuses = new Set([200, 301, 302, 303, 307, 308]);
 
 function usage(message: string): never {
   process.stderr.write(`${message}\nUsage: static-site-preflight <dir> [options]\nRun "static-site-preflight --help" for details.\n`);
@@ -364,6 +376,209 @@ function readAssetsIgnore(target: string): string[] | undefined {
   return text.split(/\r?\n/);
 }
 
+function readOptionalConfigFile(target: string, filename: string): string | undefined {
+  const filePath = path.join(target, filename);
+  let info;
+  try {
+    info = lstatSync(filePath);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (!info.isFile()) return undefined;
+  const contents = readFileSync(filePath);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(contents);
+  } catch {
+    usage(`${filename} must be UTF-8 encoded.`);
+  }
+  if (text.includes("\0")) usage(`${filename} must not contain null characters.`);
+  return text;
+}
+
+function validateConfigUrl(
+  token: string,
+  onlyRelative: boolean,
+  disallowPorts: boolean,
+  includeSearch: boolean,
+  includeHash: boolean,
+): [string, undefined] | [undefined, string] {
+  const hostMatch = /^https:\/\/+(?<host>[^/]+)\/?(?<path>.*)/.exec(token);
+  if (hostMatch?.groups?.host) {
+    if (onlyRelative) return [undefined, `Only relative URLs are allowed: ${token}`];
+    if (disallowPorts && /:\d+$/.test(hostMatch.groups.host)) {
+      return [undefined, `Specifying ports is not supported: ${token}`];
+    }
+    try {
+      const rawPath = hostMatch.groups.path ?? "";
+      const url = new URL(`//${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}`, "relative://");
+      const pathname = `${url.pathname}${includeSearch ? url.search : ""}${includeHash ? url.hash : ""}`;
+      return [`https://${hostMatch.groups.host}${pathname}`, undefined];
+    } catch {
+      return [undefined, `Error parsing URL: ${token}`];
+    }
+  }
+  const candidate = !token.startsWith("/") && onlyRelative ? `/${token}` : token;
+  if (candidate.startsWith("/")) {
+    try {
+      const url = new URL(`//${candidate}`, "relative://");
+      return [`${url.pathname}${includeSearch ? url.search : ""}${includeHash ? url.hash : ""}`, undefined];
+    } catch {
+      return [undefined, `Error parsing URL segment: ${token}`];
+    }
+  }
+  return [
+    undefined,
+    onlyRelative
+      ? "URLs should begin with a forward-slash."
+      : 'URLs should either be relative (begin with "/") or use HTTPS (begin with "https://").',
+  ];
+}
+
+function validateHeadersFile(input: string): { rules: number; invalid: ConfigIssue[] } {
+  const lines = input.split(/\r?\n/);
+  const invalid: ConfigIssue[] = [];
+  let rules = 0;
+  let current: { path: string; lineNumber: number; hasHeaders: boolean } | undefined;
+  let skipUntilNextPath = false;
+
+  const finalizeCurrent = (): void => {
+    if (!current) return;
+    if (current.hasHeaders) rules += 1;
+    else invalid.push({ line: current.lineNumber, message: `No headers specified for ${current.path}.` });
+    current = undefined;
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? "").trim();
+    if (line.length === 0 || line.startsWith("#")) continue;
+    if (line.length > maxConfigLineLength) {
+      invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxConfigLineLength} characters.` });
+      continue;
+    }
+    if (/^([^\s]+:\/\/|^\/)/.test(line)) {
+      skipUntilNextPath = false;
+      finalizeCurrent();
+      if (rules >= maxHeaderRules) {
+        invalid.push({ line: index + 1, message: `Maximum number of header rules supported is ${maxHeaderRules}.` });
+        break;
+      }
+      const [validatedPath, pathError] = validateConfigUrl(line, false, true, false, false);
+      if (pathError !== undefined) {
+        invalid.push({ line: index + 1, message: pathError });
+        skipUntilNextPath = true;
+        continue;
+      }
+      const wildcardCount = (validatedPath.match(/\*/g) ?? []).length;
+      if (wildcardCount > 1) {
+        invalid.push({ line: index + 1, message: `Only one wildcard is allowed per rule (${validatedPath}).` });
+        skipUntilNextPath = true;
+        continue;
+      }
+      if (wildcardCount > 0 && /:splat(?!\w)/.test(validatedPath)) {
+        invalid.push({ line: index + 1, message: `Cannot combine a wildcard * with a :splat placeholder (${validatedPath}).` });
+        skipUntilNextPath = true;
+        continue;
+      }
+      current = { path: validatedPath, lineNumber: index + 1, hasHeaders: false };
+      continue;
+    }
+    if (skipUntilNextPath) continue;
+    if (!line.includes(":")) {
+      if (!current) {
+        invalid.push({ line: index + 1, message: 'Expected a path beginning with "/" or "https://".' });
+      } else if (line.startsWith("! ")) {
+        current.hasHeaders = true;
+      } else {
+        invalid.push({ line: index + 1, message: "Expected a colon-separated header pair (e.g. Name: value)." });
+      }
+      continue;
+    }
+    const colon = line.indexOf(":");
+    const name = line.slice(0, colon).trim();
+    if (name.length === 0) {
+      invalid.push({ line: index + 1, message: "Expected a non-empty header name." });
+      continue;
+    }
+    if (!current) {
+      invalid.push({ line: index + 1, message: "Path should come before header." });
+      continue;
+    }
+    current.hasHeaders = true;
+  }
+  finalizeCurrent();
+  return { rules, invalid };
+}
+
+function validateRedirectsFile(input: string): { staticRules: number; dynamicRules: number; invalid: ConfigIssue[] } {
+  const lines = input.split(/\r?\n/);
+  const invalid: ConfigIssue[] = [];
+  const seenPaths = new Set<string>();
+  let staticRules = 0;
+  let dynamicRules = 0;
+  let canCreateStaticRule = true;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? "").trim();
+    if (line.length === 0 || line.startsWith("#")) continue;
+    if (line.length > maxConfigLineLength) {
+      invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxConfigLineLength} characters.` });
+      continue;
+    }
+    const tokens = line.replace(/\s+#.*$/, "").split(/\s+/);
+    if (tokens.length < 2 || tokens.length > 3) {
+      invalid.push({ line: index + 1, message: `Expected 2 or 3 whitespace-separated tokens, got ${tokens.length}.` });
+      continue;
+    }
+    const [rawFrom, rawTo, rawStatus = "302"] = tokens as [string, string, string?];
+    const [from, fromError] = validateConfigUrl(rawFrom, true, true, false, false);
+    if (fromError !== undefined) {
+      invalid.push({ line: index + 1, message: fromError });
+      continue;
+    }
+    if (canCreateStaticRule && !/\*/.test(from) && !/:[A-Za-z]\w*/.test(from)) {
+      staticRules += 1;
+      if (staticRules > maxStaticRedirectRules) {
+        invalid.push({ line: index + 1, message: `Maximum number of static redirect rules supported is ${maxStaticRedirectRules}.` });
+        continue;
+      }
+    } else {
+      dynamicRules += 1;
+      canCreateStaticRule = false;
+      if (dynamicRules > maxDynamicRedirectRules) {
+        invalid.push({ line: index + 1, message: `Maximum number of dynamic redirect rules supported is ${maxDynamicRedirectRules}.` });
+        break;
+      }
+    }
+    const [to, toError] = validateConfigUrl(rawTo, false, false, true, true);
+    if (toError !== undefined) {
+      invalid.push({ line: index + 1, message: toError });
+      continue;
+    }
+    if (!/^\d+$/.test(rawStatus) || !permittedRedirectStatuses.has(Number(rawStatus))) {
+      invalid.push({ line: index + 1, message: `Valid status codes are 200, 301, 302, 303, 307, or 308 (got ${rawStatus}).` });
+      continue;
+    }
+    const status = Number(rawStatus);
+    const isRelativeTo = !/^https:\/\//.test(to);
+    if (isRelativeTo && ((from.endsWith("/*") && /\/index(\.html)?$/.test(to)) || (from.endsWith("/") && /\/index(\.html)?$/.test(to)))) {
+      invalid.push({ line: index + 1, message: `Infinite loop detected in redirect rule (${from} -> ${to}).` });
+      continue;
+    }
+    if (seenPaths.has(from)) {
+      invalid.push({ line: index + 1, message: `Duplicate redirect rule for path ${from}.` });
+      continue;
+    }
+    if (status === 200 && !isRelativeTo) {
+      invalid.push({ line: index + 1, message: `Proxy (200) redirects can only point to relative paths (got ${to}).` });
+      continue;
+    }
+    seenPaths.add(from);
+  }
+  return { staticRules, dynamicRules, invalid };
+}
+
 function readPreviousCatalog(file: string): PreviousCatalog {
   let parsed: unknown;
   try {
@@ -577,6 +792,49 @@ function main(): void {
     }
   }
 
+  let headersContent: string | undefined;
+  let redirectsContent: string | undefined;
+  try {
+    headersContent = readOptionalConfigFile(target, "_headers");
+    redirectsContent = readOptionalConfigFile(target, "_redirects");
+  } catch (error) {
+    usage(`Could not read config file: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  let configReport: {
+    headers?: { rules: number; invalid: ConfigIssue[] };
+    redirects?: { staticRules: number; dynamicRules: number; invalid: ConfigIssue[] };
+  } | undefined;
+  if (platform === "pages" || platform === "workers") {
+    if (headersContent !== undefined) {
+      const headersResult = validateHeadersFile(headersContent);
+      configReport = { ...configReport, headers: headersResult };
+      for (const issue of headersResult.invalid) {
+        violations.push({ type: "headers-invalid", path: "_headers", line: issue.line, message: issue.message });
+      }
+      if (headersResult.invalid.length === 0) {
+        messages.push(`Validated _headers (${headersResult.rules} ${headersResult.rules === 1 ? "rule" : "rules"}).`);
+      }
+    }
+    if (redirectsContent !== undefined) {
+      const redirectsResult = validateRedirectsFile(redirectsContent);
+      configReport = { ...configReport, redirects: redirectsResult };
+      for (const issue of redirectsResult.invalid) {
+        violations.push({ type: "redirects-invalid", path: "_redirects", line: issue.line, message: issue.message });
+      }
+      if (redirectsResult.invalid.length === 0) {
+        messages.push(`Validated _redirects (${redirectsResult.staticRules} static, ${redirectsResult.dynamicRules} dynamic).`);
+      }
+    }
+  } else {
+    const foundConfig = [headersContent !== undefined ? "_headers" : undefined, redirectsContent !== undefined ? "_redirects" : undefined].filter(
+      (name): name is string => name !== undefined,
+    );
+    if (foundConfig.length > 0) {
+      messages.push(`Found ${foundConfig.join(" and ")} but did not validate them; use a pages-* or workers-* preset to validate them.`);
+    }
+  }
+
   const warnings: string[] = [];
   if (files.length <= maxFiles && files.length >= maxFiles * 0.8) {
     warnings.push(`File count is at least 80% of the limit (${files.length}/${maxFiles}).`);
@@ -632,6 +890,7 @@ function main(): void {
     warnings,
     messages,
     ignored: platform === "generic" ? [] : platformIgnored,
+    ...(configReport ? { config: configReport } : {}),
     ...(comparison ? { comparison } : {}),
   };
 
@@ -711,6 +970,9 @@ function printHuman(
       const actual = violation.unit === "percent" ? `${violation.actual}%` : `${violation.actual} bytes`;
       const limit = violation.unit === "percent" ? `${violation.limit}%` : `${violation.limit} bytes`;
       process.stdout.write(`Error: total size grew by ${actual} since the previous build (limit ${limit}).\n`);
+    } else if (violation.type === "headers-invalid" || violation.type === "redirects-invalid") {
+      const location = violation.line !== undefined ? `${violation.path} line ${violation.line}` : violation.path;
+      process.stdout.write(`Error: ${location}: ${violation.message}\n`);
     } else {
       process.stdout.write(`Error: file count ${violation.actual} exceeds limit ${violation.limit}.\n`);
     }

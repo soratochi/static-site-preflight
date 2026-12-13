@@ -209,8 +209,8 @@ test("14. extension summary uses singular and plural file labels", () => {
 test("15. pages preset skips files that wrangler pages deploy does not upload", () => {
   fixture((dir) => {
     write(dir, "index.html");
-    write(dir, "_headers");
-    write(dir, "_redirects");
+    write(dir, "_headers", "/*\n  X-Frame-Options: DENY\n");
+    write(dir, "_redirects", "/old /new 301\n");
     write(dir, "_routes.json");
     write(dir, "_worker.js");
     write(dir, "functions/api.js");
@@ -240,8 +240,8 @@ test("16. workers preset applies .assetsignore with gitignore semantics", () => 
     write(dir, "drafts/a.html");
     write(dir, "root-only.txt");
     write(dir, "nested/root-only.txt");
-    write(dir, "_headers");
-    write(dir, "_redirects");
+    write(dir, "_headers", "/*\n  X-Content-Type-Options: nosniff\n");
+    write(dir, "_redirects", "/from /to 302\n");
     write(dir, ".git/config");
     const result = invoke(dir, ["--preset", "workers-paid", "--json"]);
     assert.equal(result.status, 0, result.stderr);
@@ -403,5 +403,116 @@ test("26. invalid --compare input and --max-growth without --compare exit with c
     assert.equal(invoke(dir, ["--max-growth", "10%"]).status, 2);
   });
 });
+
+test("27. valid _headers and _redirects pass under pages and workers presets", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    write(
+      dir,
+      "_headers",
+      [
+        "# security headers",
+        "/*",
+        "  X-Frame-Options: DENY",
+        "  ! Server",
+        "/assets/*",
+        "  Cache-Control: public, max-age=31536000",
+      ].join("\n"),
+    );
+    write(
+      dir,
+      "_redirects",
+      [
+        "# redirects",
+        "/old /new 301",
+        "/proxy /api/v1 200",
+        "/blog/* /news/:splat 302 # inline comment",
+      ].join("\n"),
+    );
+    for (const preset of ["pages-free", "workers-free"]) {
+      const result = invoke(dir, ["--preset", preset, "--json"]);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.deepEqual(report.config, {
+        headers: { rules: 2, invalid: [] },
+        redirects: { staticRules: 2, dynamicRules: 1, invalid: [] },
+      });
+      assert.ok(report.messages.some((m) => m.includes("Validated _headers (2 rules)")));
+      assert.ok(report.messages.some((m) => m.includes("Validated _redirects (2 static, 1 dynamic)")));
+    }
+  });
+});
+
+test("28. invalid _headers rules and limits fail with exit code 1", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    write(
+      dir,
+      "_headers",
+      [
+        "X-Orphan: 1",
+        "/empty",
+        "/a/*/b/*",
+        "/*",
+        "  X-Ok: 1",
+        "  bad-line-without-colon",
+        `  X-Long: ${"a".repeat(2000)}`,
+      ].join("\n"),
+    );
+    const result = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stdout);
+    const issues = report.violations.filter((v) => v.type === "headers-invalid");
+    assert.equal(issues.length, 5);
+
+    const tooMany = Array.from({ length: 101 }, (_, i) => `/p${i}\n  X-Test: 1`).join("\n");
+    write(dir, "_headers", tooMany);
+    const overLimit = invoke(dir, ["--preset", "workers-free"]);
+    assert.equal(overLimit.status, 1);
+    assert.match(overLimit.stdout, /Maximum number of header rules supported is 100/);
+  });
+});
+
+test("29. invalid _redirects rules and limits fail with exit code 1", () => {
+  fixture((dir) => {
+    write(dir, "index.html");
+    write(
+      dir,
+      "_redirects",
+      [
+        "/only-one-token",
+        "/a /b 418",
+        "/proxy https://example.com/api 200",
+        "/dup /one 301",
+        "/dup /two 301",
+        "/blog/* /blog/index.html 301",
+      ].join("\n"),
+    );
+    const result = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(result.status, 1);
+    const report = JSON.parse(result.stdout);
+    const issues = report.violations.filter((v) => v.type === "redirects-invalid");
+    assert.equal(issues.length, 5);
+
+    const tooManyDynamic = Array.from({ length: 101 }, (_, i) => `/d${i}/* /target/:splat 302`).join("\n");
+    write(dir, "_redirects", tooManyDynamic);
+    const overLimit = invoke(dir, ["--preset", "workers-free"]);
+    assert.equal(overLimit.status, 1);
+    assert.match(overLimit.stdout, /Maximum number of dynamic redirect rules supported is 100/);
+  });
+});
+
+test("30. generic preset does not validate _headers or _redirects and prints a hint", () => {
+  fixture((dir) => {
+    write(dir, "_headers", "not-a-valid-header");
+    write(dir, "_redirects", "broken");
+    const result = invoke(dir, ["--json"]);
+    assert.equal(result.status, 0);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.config, undefined);
+    assert.ok(report.messages.some((m) => m.includes("Found _headers and _redirects but did not validate them")));
+  });
+});
+
 
 

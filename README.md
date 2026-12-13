@@ -161,6 +161,14 @@ Preflight passed.
 - `--compare` and `--catalog` can point to the same file. The previous catalog is read before the new one is written.
 - Compare builds checked with the same preset and `--exclude` options; otherwise files skipped by one run show up as added or removed.
 
+### `_headers` and `_redirects`
+
+With a `pages-*` or `workers-*` preset, `_headers` and `_redirects` at the root of the target directory are validated against Wrangler's rules and fail with exit code `1` if any line is invalid or exceeds platform limits:
+
+- `_headers`: up to 100 rules, max 2,000 characters per line, valid URL/path patterns, at most one `*` wildcard per rule (cannot combine `*` with `:splat`), and at least one `Name: value` or `! Header` line per rule.
+- `_redirects`: up to 2,000 static rules and 100 dynamic rules, max 2,000 characters per line, 2 or 3 tokens (`from to [status]`), allowed status codes (`200`, `301`, `302`, `303`, `307`, `308`), no duplicate `from` paths, no relative `/* -> .../index(.html)` loops, and relative targets only for `200` proxy redirects.
+- Under `cloudflare-free` / `cloudflare-paid`, existing `_headers` or `_redirects` files are not validated, and a note suggests using a `pages-*` or `workers-*` preset.
+
 ### Behavior
 
 - Hidden files are scanned. Which files are skipped depends on the preset (see above).
@@ -211,7 +219,7 @@ jobs:
           if [ -f preflight/catalog.json ]; then
             COMPARE="--compare preflight/catalog.json --max-growth 10%"
           fi
-          npx --yes static-site-preflight@0.3.0 ./dist --preset pages-free \
+          npx --yes static-site-preflight@0.4.0 ./dist --preset pages-free \
             --catalog preflight/catalog.json $COMPARE
 
       - name: Save catalog for the next build
@@ -224,7 +232,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.3.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
+Pinning a version (`@0.4.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
 
 ## Limit sources
 
@@ -233,7 +241,7 @@ Pinning a version (`@0.3.0`) keeps CI results reproducible. Pick the preset that
 - [Increased static asset limits for Workers (changelog, 2025-09-02)](https://developers.cloudflare.com/changelog/post/2025-09-02-increased-static-asset-limits/)
 - [Workers static assets: ignoring assets](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets)
 
-Limits and sources last verified: **2026-12-13**. The ignore rules follow the behavior of Wrangler 4.173.1.
+Limits and sources last verified: **2026-12-13**. The ignore rules and `_headers` / `_redirects` validation follow the behavior of Wrangler 4.173.1.
 
 ## Development
 
