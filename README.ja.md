@@ -95,9 +95,11 @@ npx static-site-preflight ./dist --json --top 5
 
 | オプション | 説明 |
 | --- | --- |
-| `--preset <name>` | `pages-free`・`pages-paid`・`workers-free`・`workers-paid`、または汎用の `cloudflare-free`（既定）・`cloudflare-paid`。[プリセット](#プリセット)を参照。 |
-| `--max-file-size <bytes\|25MiB>` | 1ファイルあたりの上限を上書きします。 |
-| `--max-files <n>` | ファイル数の上限を上書きします。 |
+| `--preset <name>` | `pages-free`・`pages-paid`・`workers-free`・`workers-paid`・`cloudflare-free`（既定）・`cloudflare-paid`・`netlify`・`vercel-hobby`・`vercel-pro`・`github-pages`。[プリセット](#プリセット)を参照。 |
+| `--max-file-size <size>` | 1ファイルあたりの上限を上書きします（バイト数、または `25MiB`・`100MB` など）。 |
+| `--max-files <n>` | 総ファイル数の上限を上書きします。 |
+| `--max-total-size <size>` | サイト合計サイズの上限を上書きします（バイト数、または `100MB`・`1GB` など）。 |
+| `--max-files-per-dir <n>` | 1ディレクトリあたりのファイル数上限を上書きします。 |
 | `--exclude <glob>` | 一致するファイルを除外します。複数指定可。`*` と `**` に対応。`/` を含まないパターンは階層を問わずファイル名に一致します。 |
 | `--catalog <path>` | 走査した全ファイル（パス・サイズ・更新日時）のJSON一覧を出力します。対象ディレクトリ内に出力する場合は自身を集計から除外します。 |
 | `--compare <path>` | 前回ビルドで `--catalog` が出力した一覧と比較します。[前回ビルドとの比較](#前回ビルドとの比較)を参照。 |
@@ -109,18 +111,22 @@ npx static-site-preflight ./dist --json --top 5
 
 ### プリセット
 
-どのプリセットも1ファイル上限は25 MiB（26,214,400 bytes）です。違いはファイル数の上限と、「アップロードされない」として数えないファイルです。
+| プリセット | 1ファイル上限 | ファイル数上限 | 合計容量 / ディレクトリ上限 | 数えないファイル |
+| --- | --- | --- | --- | --- |
+| `pages-free` | 25 MiB | 20,000 | — | `wrangler pages deploy` と同じ。ルートの `_worker.js`・`_redirects`・`_headers`・`_routes.json`・`functions/`・`.wrangler/` と、全階層の `.DS_Store`・`node_modules/`・`.git/` |
+| `pages-paid` | 25 MiB | 100,000 | — | `pages-free` と同じ |
+| `workers-free` | 25 MiB | 20,000 | — | WranglerのWorkers静的アセットと同じ。ルートの `.assetsignore`・`_redirects`・`_headers` と、`.assetsignore` に一致するもの |
+| `workers-paid` | 25 MiB | 100,000 | — | `workers-free` と同じ |
+| `cloudflare-free`（既定） | 25 MiB | 20,000 | — | ルートの `.git/` のみ（v0.1と同じ動作） |
+| `cloudflare-paid` | 25 MiB | 100,000 | — | ルートの `.git/` のみ（v0.1と同じ動作） |
+| `netlify` | — | — | 54,000 files / dir | ルートの `.git/` のみ |
+| `vercel-hobby` | — | 15,000 | 合計 100 MB | ルートの `.git/` のみ |
+| `vercel-pro` | — | 15,000 | 合計 1 GB | ルートの `.git/` のみ |
+| `github-pages` | 100 MB | — | 合計 1 GB | ルートの `.git/` のみ |
 
-| プリセット | ファイル数上限 | 数えないファイル |
-| --- | --- | --- |
-| `pages-free` | 20,000 | `wrangler pages deploy` と同じ。ルートの `_worker.js`・`_redirects`・`_headers`・`_routes.json`・`functions/`・`.wrangler/` と、全階層の `.DS_Store`・`node_modules/`・`.git/` |
-| `pages-paid` | 100,000 | `pages-free` と同じ |
-| `workers-free` | 20,000 | WranglerのWorkers静的アセットと同じ。ルートの `.assetsignore`・`_redirects`・`_headers` と、`.assetsignore` に一致するもの |
-| `workers-paid` | 100,000 | `workers-free` と同じ |
-| `cloudflare-free`（既定） | 20,000 | ルートの `.git/` のみ（v0.1と同じ動作） |
-| `cloudflare-paid` | 100,000 | ルートの `.git/` のみ（v0.1と同じ動作） |
-
-- `pages-paid` はPagesプロジェクト設定で `PAGES_WRANGLER_MAJOR_VERSION=4` が必要です。`workers-paid` はWorkers Paidプランと Wrangler 4.34.0 以上が必要です。CLIはどちらも検証できないため、注意を表示します。
+- `pages-paid` はPagesプロジェクト設定で `PAGES_WRANGLER_MAJOR_VERSION=4` が必要です。`workers-paid` はWorkers Paidプランと Wrangler 4.34.0 以上が必要です。
+- `vercel-hobby`・`vercel-pro` の上限はVercel CLIのソースアップロード時の値です（ファイル数上限は `--archive=tgz` で回避可能）。
+- `github-pages` はGitプッシュ時の1ファイル100 MB上限（50 MB超で警告）と公開サイト1 GB上限を含みます。
 - `--exclude` は各プリセットのルールに加えて適用されます。
 
 ### `.assetsignore`
@@ -219,7 +225,7 @@ jobs:
           if [ -f preflight/catalog.json ]; then
             COMPARE="--compare preflight/catalog.json --max-growth 10%"
           fi
-          npx --yes static-site-preflight@0.4.0 ./dist --preset pages-free \
+          npx --yes static-site-preflight@0.5.0 ./dist --preset pages-free \
             --catalog preflight/catalog.json $COMPARE
 
       - name: Save catalog for the next build
@@ -232,7 +238,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-バージョンを固定（`@0.4.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。保存ステップはチェックが通ったときだけ実行されるので、失敗したビルドで比較の基準が置き換わることはありません。
+バージョンを固定（`@0.5.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。保存ステップはチェックが通ったときだけ実行されるので、失敗したビルドで比較の基準が置き換わることはありません。
 
 ## 上限値の出典
 
@@ -240,6 +246,9 @@ jobs:
 - [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits)
 - [Increased static asset limits for Workers（changelog, 2025-09-02）](https://developers.cloudflare.com/changelog/post/2025-09-02-increased-static-asset-limits/)
 - [Workers static assets: ignoring assets](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets)
+- [Netlify deploy overview（1ディレクトリあたり54,000ファイル）](https://docs.netlify.com/site-deploys/overview/)
+- [Vercel limits（静的ファイルアップロード容量とファイル数）](https://vercel.com/docs/limits)
+- [GitHub Pages limits（公開サイト1 GB・1ファイル100 MB）](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 上限値と出典を確認した日: **2026-12-13**。除外ルールと `_headers`・`_redirects` の検証は Wrangler 4.173.1 の動作に合わせています。
 

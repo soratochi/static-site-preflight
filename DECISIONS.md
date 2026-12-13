@@ -54,3 +54,10 @@
 - `cloudflare-free` / `cloudflare-paid`（`generic`）では検証しない。既存のCIやテストに不正な内容のダミー `_headers` が置かれていても後方互換を壊さないためであり、見つけた場合は `pages-*` / `workers-*` の利用を促す注意を出す。
 - 検証ロジックは Wrangler 4.173.1 の `parseHeaders` / `parseRedirects`（`workers-shared`）に合わせた。Wrangler 本体は不正行を警告として無視して進む場合があるが、プリフライトCLIとしてはデプロイ前に気付けるようすべて違反（終了コード1）として報告する。
 - ルート直下にファイルがない場合はエラーにせず、存在したファイルだけを検証して JSON の `config` に結果を含める。
+
+## v0.5.0
+
+- Netlify・Vercel・GitHub Pages はプラットフォームごとに制限の軸が異なる（Netlify は1ディレクトリ54,000ファイル、Vercel CLI は総アップロード容量 100 MB / 1 GB と15,000ファイル、GitHub Pages は公開サイト1 GBと1ファイル100 MB）。そのため、`maxTotalSize`（`--max-total-size`）と `maxFilesPerDir`（`--max-files-per-dir`）の2軸を追加した。
+- 制約のない項目は `limits` で `null` とし、`maxTotalSize` と `maxFilesPerDir` は指定またはプリセットにあるときだけ `limits` に含める（Cloudflare 系のJSON互換性を保つため）。
+- Vercel と GitHub Pages の `MB` / `GB` は公式ドキュメント表記どおり10進単位（1,000,000 / 1,000,000,000 bytes）として扱い、Cloudflare の `25MiB` は引き続き 2進単位（26,214,400 bytes）とする。
+- `netlify` / `vercel-*` / `github-pages` では、Cloudflare 専用の `.assetsignore` 案内や `_headers` / `_redirects` 検証の案内を出さない（誤って Cloudflare プリセットを勧めないため）。

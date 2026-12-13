@@ -286,7 +286,7 @@ test("18. legacy presets keep v0.1 behavior and hint about .assetsignore", () =>
 
 test("19. an unknown preset exits with usage code 2", () => {
   fixture((dir) => {
-    const result = invoke(dir, ["--preset", "netlify"]);
+    const result = invoke(dir, ["--preset", "unknown-host"]);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /workers-free/);
   });
@@ -513,6 +513,55 @@ test("30. generic preset does not validate _headers or _redirects and prints a h
     assert.ok(report.messages.some((m) => m.includes("Found _headers and _redirects but did not validate them")));
   });
 });
+
+test("31. netlify, vercel, and github-pages presets expose their platform limits", () => {
+  fixture((dir) => {
+    write(dir, "index.html", "hello");
+    const netlify = JSON.parse(invoke(dir, ["--preset", "netlify", "--json"]).stdout);
+    assert.deepEqual(netlify.limits, { maxFileSize: null, maxFiles: null, maxFilesPerDir: 54000 });
+
+    const hobby = JSON.parse(invoke(dir, ["--preset", "vercel-hobby", "--json"]).stdout);
+    assert.deepEqual(hobby.limits, { maxFileSize: null, maxFiles: 15000, maxTotalSize: 100_000_000 });
+
+    const pro = JSON.parse(invoke(dir, ["--preset", "vercel-pro", "--json"]).stdout);
+    assert.deepEqual(pro.limits, { maxFileSize: null, maxFiles: 15000, maxTotalSize: 1_000_000_000 });
+
+    const gh = JSON.parse(invoke(dir, ["--preset", "github-pages", "--json"]).stdout);
+    assert.deepEqual(gh.limits, { maxFileSize: 100_000_000, maxFiles: null, maxTotalSize: 1_000_000_000 });
+  });
+});
+
+test("32. --max-total-size enforces total site size and warns at 80%", () => {
+  fixture((dir) => {
+    write(dir, "a.bin", "1234");
+    write(dir, "b.bin", "1234");
+    const warn = invoke(dir, ["--preset", "github-pages", "--max-total-size", "10", "--json"]);
+    assert.equal(warn.status, 0);
+    assert.ok(JSON.parse(warn.stdout).warnings.some((w) => w.includes("Total size is at least 80%")));
+
+    const fail = invoke(dir, ["--preset", "vercel-hobby", "--max-total-size", "7"]);
+    assert.equal(fail.status, 1);
+    assert.match(fail.stdout, /total size 8 bytes exceeds limit 7 bytes/);
+
+    const unit = invoke(dir, ["--max-total-size", "1KB", "--json"]);
+    assert.equal(JSON.parse(unit.stdout).limits.maxTotalSize, 1000);
+  });
+});
+
+test("33. --max-files-per-dir enforces per-directory file count (Netlify)", () => {
+  fixture((dir) => {
+    write(dir, "a.txt");
+    write(dir, "sub/1.txt");
+    write(dir, "sub/2.txt");
+    write(dir, "sub/3.txt");
+    const ok = invoke(dir, ["--preset", "netlify", "--max-files-per-dir", "3", "--json"]);
+    assert.equal(ok.status, 0);
+    const fail = invoke(dir, ["--preset", "netlify", "--max-files-per-dir", "2"]);
+    assert.equal(fail.status, 1);
+    assert.match(fail.stdout, /directory "sub" has 3 files \(limit 2\)/);
+  });
+});
+
 
 
 

@@ -95,9 +95,11 @@ npx static-site-preflight ./dist --json --top 5
 
 | Option | Description |
 | --- | --- |
-| `--preset <name>` | `pages-free`, `pages-paid`, `workers-free`, `workers-paid`, or the generic `cloudflare-free` (default) / `cloudflare-paid`. See [Presets](#presets). |
-| `--max-file-size <bytes\|25MiB>` | Override the per-file size limit. |
-| `--max-files <n>` | Override the file count limit. |
+| `--preset <name>` | `pages-free`, `pages-paid`, `workers-free`, `workers-paid`, `cloudflare-free` (default), `cloudflare-paid`, `netlify`, `vercel-hobby`, `vercel-pro`, or `github-pages`. See [Presets](#presets). |
+| `--max-file-size <size>` | Override the per-file size limit (bytes or e.g. `25MiB`, `100MB`). |
+| `--max-files <n>` | Override the total file count limit. |
+| `--max-total-size <size>` | Override the total site size limit (bytes or e.g. `100MB`, `1GB`). |
+| `--max-files-per-dir <n>` | Override the per-directory file count limit. |
 | `--exclude <glob>` | Exclude matching files. Repeatable. Supports `*` and `**`. Patterns without `/` match the file name at any depth. |
 | `--catalog <path>` | Write a JSON list of every scanned file (path, size, mtime). If the path is inside the target directory, the catalog itself is excluded from the scan. |
 | `--compare <path>` | Compare with a catalog written by `--catalog` in a previous build. See [Comparing with the previous build](#comparing-with-the-previous-build). |
@@ -109,18 +111,22 @@ npx static-site-preflight ./dist --json --top 5
 
 ### Presets
 
-Every preset uses a 25 MiB (26,214,400 bytes) per-file limit. They differ in the file count limit and in which files are treated as "not uploaded".
+| Preset | Max file size | Max files | Max total size / per-dir | Files that are not counted |
+| --- | --- | --- | --- | --- |
+| `pages-free` | 25 MiB | 20,000 | — | Same as `wrangler pages deploy`: root `_worker.js`, `_redirects`, `_headers`, `_routes.json`, `functions/`, `.wrangler/`, plus `.DS_Store`, `node_modules/`, `.git/` at any depth |
+| `pages-paid` | 25 MiB | 100,000 | — | Same as `pages-free` |
+| `workers-free` | 25 MiB | 20,000 | — | Same as Wrangler for Workers static assets: root `.assetsignore`, `_redirects`, `_headers`, plus everything matched by `.assetsignore` |
+| `workers-paid` | 25 MiB | 100,000 | — | Same as `workers-free` |
+| `cloudflare-free` (default) | 25 MiB | 20,000 | — | Root `.git/` only (v0.1 behavior) |
+| `cloudflare-paid` | 25 MiB | 100,000 | — | Root `.git/` only (v0.1 behavior) |
+| `netlify` | — | — | 54,000 files / dir | Root `.git/` only |
+| `vercel-hobby` | — | 15,000 | 100 MB total | Root `.git/` only |
+| `vercel-pro` | — | 15,000 | 1 GB total | Root `.git/` only |
+| `github-pages` | 100 MB | — | 1 GB total | Root `.git/` only |
 
-| Preset | Max files | Files that are not counted |
-| --- | --- | --- |
-| `pages-free` | 20,000 | Same as `wrangler pages deploy`: root `_worker.js`, `_redirects`, `_headers`, `_routes.json`, `functions/`, `.wrangler/`, plus `.DS_Store`, `node_modules/`, `.git/` at any depth |
-| `pages-paid` | 100,000 | Same as `pages-free` |
-| `workers-free` | 20,000 | Same as Wrangler for Workers static assets: root `.assetsignore`, `_redirects`, `_headers`, plus everything matched by `.assetsignore` |
-| `workers-paid` | 100,000 | Same as `workers-free` |
-| `cloudflare-free` (default) | 20,000 | Root `.git/` only (v0.1 behavior) |
-| `cloudflare-paid` | 100,000 | Root `.git/` only (v0.1 behavior) |
-
-- `pages-paid` requires `PAGES_WRANGLER_MAJOR_VERSION=4` in your Pages project settings. `workers-paid` requires a Workers Paid plan and Wrangler 4.34.0 or later. The CLI cannot verify either, so it prints a reminder.
+- `pages-paid` requires `PAGES_WRANGLER_MAJOR_VERSION=4` in your Pages project settings. `workers-paid` requires a Workers Paid plan and Wrangler 4.34.0 or later.
+- `vercel-hobby` and `vercel-pro` limits reflect Vercel CLI source uploads (the 15,000-file limit can be bypassed with `--archive=tgz`).
+- `github-pages` includes the 100 MB Git push file limit (GitHub warns above 50 MB) and the 1 GB published site limit.
 - With a `workers-*` preset, files skipped by `--exclude` are skipped in addition to the Wrangler rules.
 
 ### `.assetsignore`
@@ -219,7 +225,7 @@ jobs:
           if [ -f preflight/catalog.json ]; then
             COMPARE="--compare preflight/catalog.json --max-growth 10%"
           fi
-          npx --yes static-site-preflight@0.4.0 ./dist --preset pages-free \
+          npx --yes static-site-preflight@0.5.0 ./dist --preset pages-free \
             --catalog preflight/catalog.json $COMPARE
 
       - name: Save catalog for the next build
@@ -232,7 +238,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.4.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
+Pinning a version (`@0.5.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
 
 ## Limit sources
 
@@ -240,6 +246,9 @@ Pinning a version (`@0.4.0`) keeps CI results reproducible. Pick the preset that
 - [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits)
 - [Increased static asset limits for Workers (changelog, 2025-09-02)](https://developers.cloudflare.com/changelog/post/2025-09-02-increased-static-asset-limits/)
 - [Workers static assets: ignoring assets](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets)
+- [Netlify deploy overview (54,000 files per directory)](https://docs.netlify.com/site-deploys/overview/)
+- [Vercel limits (static file uploads and file count)](https://vercel.com/docs/limits)
+- [GitHub Pages limits (1 GB published site, 100 MB file size)](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 Limits and sources last verified: **2026-12-13**. The ignore rules and `_headers` / `_redirects` validation follow the behavior of Wrangler 4.173.1.
 

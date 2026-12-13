@@ -2,22 +2,41 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-type Platform = "generic" | "pages" | "workers";
+type Platform = "generic" | "pages" | "workers" | "netlify" | "vercel" | "github-pages";
+
+interface PresetConfig {
+  platform: Platform;
+  maxFileSize?: number;
+  maxFiles?: number;
+  maxTotalSize?: number;
+  maxFilesPerDir?: number;
+}
+
+const MiB = 1024 * 1024;
+const MB = 1000 * 1000;
+const GB = 1000 * 1000 * 1000;
 
 const presets = {
-  "cloudflare-free": { platform: "generic", maxFiles: 20_000 },
-  "cloudflare-paid": { platform: "generic", maxFiles: 100_000 },
-  "pages-free": { platform: "pages", maxFiles: 20_000 },
-  "pages-paid": { platform: "pages", maxFiles: 100_000 },
-  "workers-free": { platform: "workers", maxFiles: 20_000 },
-  "workers-paid": { platform: "workers", maxFiles: 100_000 },
-} as const satisfies Record<string, { platform: Platform; maxFiles: number }>;
+  "cloudflare-free": { platform: "generic", maxFileSize: 25 * MiB, maxFiles: 20_000 },
+  "cloudflare-paid": { platform: "generic", maxFileSize: 25 * MiB, maxFiles: 100_000 },
+  "pages-free": { platform: "pages", maxFileSize: 25 * MiB, maxFiles: 20_000 },
+  "pages-paid": { platform: "pages", maxFileSize: 25 * MiB, maxFiles: 100_000 },
+  "workers-free": { platform: "workers", maxFileSize: 25 * MiB, maxFiles: 20_000 },
+  "workers-paid": { platform: "workers", maxFileSize: 25 * MiB, maxFiles: 100_000 },
+  "netlify": { platform: "netlify", maxFilesPerDir: 54_000 },
+  "vercel-hobby": { platform: "vercel", maxFiles: 15_000, maxTotalSize: 100 * MB },
+  "vercel-pro": { platform: "vercel", maxFiles: 15_000, maxTotalSize: 1 * GB },
+  "github-pages": { platform: "github-pages", maxFileSize: 100 * MB, maxTotalSize: 1 * GB },
+} as const satisfies Record<string, PresetConfig>;
 
 type Preset = keyof typeof presets;
 
-const paidNotes: Partial<Record<Preset, string>> = {
+const presetNotes: Partial<Record<Preset, string>> = {
   "pages-paid": "The 100,000-file limit requires PAGES_WRANGLER_MAJOR_VERSION=4 in your Pages project settings.",
   "workers-paid": "The 100,000-file limit requires a Workers Paid plan and Wrangler 4.34.0 or later.",
+  "vercel-hobby": "The 15,000-file and 100 MB limits apply to CLI source uploads (can be bypassed for file count with --archive=tgz).",
+  "vercel-pro": "The 15,000-file and 1 GB limits apply to CLI source uploads (can be bypassed for file count with --archive=tgz).",
+  "github-pages": "The 100 MB per-file limit applies when pushing via Git (GitHub warns above 50 MB). Published sites are limited to 1 GB.",
 };
 
 // Mirrors the IGNORE_LIST used by `wrangler pages deploy` (minimatch, matched against the relative path).
@@ -40,6 +59,8 @@ interface Options {
   preset: Preset;
   maxFileSize?: number;
   maxFiles?: number;
+  maxTotalSize?: number;
+  maxFilesPerDir?: number;
   excludes: string[];
   catalog?: string;
   compare?: string;
@@ -61,7 +82,7 @@ interface ConfigIssue {
 }
 
 interface Violation {
-  type: "max-file-size" | "max-files" | "worker-js-asset" | "max-growth" | "headers-invalid" | "redirects-invalid";
+  type: "max-file-size" | "max-files" | "max-total-size" | "max-files-per-dir" | "worker-js-asset" | "max-growth" | "headers-invalid" | "redirects-invalid";
   path?: string;
   size?: number;
   limit?: number;
@@ -86,7 +107,6 @@ interface PreviousCatalog {
   files: CatalogEntry[];
 }
 
-const MiB = 1024 * 1024;
 const exitUsage = 2;
 const maxConfigLineLength = 2000;
 const maxHeaderRules = 100;
@@ -108,9 +128,14 @@ Options:
   --preset <name>          Limits and upload rules to apply (default: cloudflare-free)
                              pages-free, pages-paid       Cloudflare Pages
                              workers-free, workers-paid   Cloudflare Workers static assets
-                             cloudflare-free, cloudflare-paid   generic (v0.1 behavior)
-  --max-file-size <bytes|25MiB>  Override the per-file size limit
-  --max-files <n>          Override the file count limit
+                             cloudflare-free, cloudflare-paid   Cloudflare generic (v0.1 behavior)
+                             netlify                      Netlify (54,000 files/directory)
+                             vercel-hobby, vercel-pro     Vercel CLI uploads
+                             github-pages                 GitHub Pages
+  --max-file-size <size>   Override per-file size limit (bytes or e.g. 25MiB, 100MB)
+  --max-files <n>          Override total file count limit
+  --max-total-size <size>  Override total size limit (bytes or e.g. 100MB, 1GB)
+  --max-files-per-dir <n>  Override per-directory file count limit
   --exclude <glob>         Exclude matching files (repeatable; supports * and **)
   --catalog <path>         Write a JSON list of all scanned files
   --compare <path>         Compare with a catalog from a previous build
@@ -146,9 +171,25 @@ function parseInteger(value: string, option: string, allowZero = false): number 
   return parsed;
 }
 
-function parseFileSize(value: string): number {
-  if (value === "25MiB") return 25 * MiB;
-  return parseInteger(value, "--max-file-size", true);
+const byteUnits: Record<string, number> = {
+  KiB: 1024,
+  MiB,
+  GiB: 1024 * 1024 * 1024,
+  KB: 1000,
+  MB,
+  GB,
+};
+
+function parseByteSize(value: string, option: string): number {
+  const match = /^(\d+)(KiB|MiB|GiB|KB|MB|GB)$/.exec(value);
+  if (match) {
+    const amount = Number(match[1]);
+    const multiplier = byteUnits[match[2]!]!;
+    const bytes = amount * multiplier;
+    if (!Number.isSafeInteger(bytes)) usage(`${option} is outside the supported range.`);
+    return bytes;
+  }
+  return parseInteger(value, option, true);
 }
 
 function parseGrowth(value: string): GrowthLimit {
@@ -171,6 +212,8 @@ function parseArgs(args: string[]): Options {
   let preset: Preset = "cloudflare-free";
   let maxFileSize: number | undefined;
   let maxFiles: number | undefined;
+  let maxTotalSize: number | undefined;
+  let maxFilesPerDir: number | undefined;
   let catalog: string | undefined;
   let compare: string | undefined;
   let maxGrowth: GrowthLimit | undefined;
@@ -195,10 +238,16 @@ function parseArgs(args: string[]): Options {
         break;
       }
       case "--max-file-size":
-        maxFileSize = parseFileSize(value(arg));
+        maxFileSize = parseByteSize(value(arg), arg);
         break;
       case "--max-files":
         maxFiles = parseInteger(value(arg), arg);
+        break;
+      case "--max-total-size":
+        maxTotalSize = parseByteSize(value(arg), arg);
+        break;
+      case "--max-files-per-dir":
+        maxFilesPerDir = parseInteger(value(arg), arg);
         break;
       case "--exclude":
         excludes.push(value(arg));
@@ -226,7 +275,7 @@ function parseArgs(args: string[]): Options {
 
   if (positional.length !== 1) usage("Provide exactly one target directory.");
   if (maxGrowth && compare === undefined) usage("--max-growth requires --compare.");
-  return { target: positional[0]!, preset, maxFileSize, maxFiles, excludes, catalog, compare, maxGrowth, json, top };
+  return { target: positional[0]!, preset, maxFileSize, maxFiles, maxTotalSize, maxFilesPerDir, excludes, catalog, compare, maxGrowth, json, top };
 }
 
 function globRegex(pattern: string): RegExp {
@@ -647,15 +696,22 @@ function signed(value: number): string {
   return value > 0 ? `+${value}` : String(value);
 }
 
+interface DirFileCount {
+  dir: string;
+  files: number;
+}
+
 function scan(
   directory: string,
   excluded: string[],
   platformFilter: PlatformFilter,
   platformIgnored: string[],
   skipAbsolute: string[],
-): ScannedFile[] {
+): { files: ScannedFile[]; dirCounts: DirFileCount[] } {
   const files: ScannedFile[] = [];
+  const dirCounts: DirFileCount[] = [];
   const walk = (current: string, relativeDirectory: string): void => {
+    let directFiles = 0;
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
       const absolutePath = path.join(current, entry.name);
@@ -668,6 +724,7 @@ function scan(
       if (skipAbsolute.length > 0 && skipAbsolute.includes(path.resolve(absolutePath))) continue;
 
       if (info.isSymbolicLink()) {
+        directFiles += 1;
         files.push({
           path: relativePath,
           size: info.size,
@@ -677,6 +734,7 @@ function scan(
       } else if (info.isDirectory()) {
         walk(absolutePath, relativePath);
       } else if (info.isFile()) {
+        directFiles += 1;
         files.push({
           path: relativePath,
           size: info.size,
@@ -685,9 +743,12 @@ function scan(
         });
       }
     }
+    dirCounts.push({ dir: relativeDirectory || ".", files: directFiles });
   };
   walk(directory, "");
-  return files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
+  dirCounts.sort((left, right) => left.dir < right.dir ? -1 : left.dir > right.dir ? 1 : 0);
+  return { files, dirCounts };
 }
 
 function main(): void {
@@ -705,9 +766,12 @@ function main(): void {
   }
   if (!targetInfo.isDirectory()) usage(`Target is not a directory: ${options.target}`);
 
-  const { platform } = presets[options.preset];
-  const maxFileSize = options.maxFileSize ?? 25 * MiB;
-  const maxFiles = options.maxFiles ?? presets[options.preset].maxFiles;
+  const presetConfig: PresetConfig = presets[options.preset];
+  const { platform } = presetConfig;
+  const maxFileSize = options.maxFileSize ?? presetConfig.maxFileSize ?? null;
+  const maxFiles = options.maxFiles ?? presetConfig.maxFiles ?? null;
+  const maxTotalSize = options.maxTotalSize ?? presetConfig.maxTotalSize ?? null;
+  const maxFilesPerDir = options.maxFilesPerDir ?? presetConfig.maxFilesPerDir ?? null;
   const catalogAbsolute = options.catalog ? path.resolve(options.catalog) : undefined;
   const catalogInsideTarget = catalogAbsolute !== undefined && isWithin(target, catalogAbsolute);
   const compareAbsolute = options.compare ? path.resolve(options.compare) : undefined;
@@ -733,21 +797,22 @@ function main(): void {
     }
   } else {
     platformFilter = (relativePath) => relativePath === ".git";
-    if (assetsIgnore) {
+    if (assetsIgnore && platform === "generic") {
       messages.push("Found .assetsignore but did not apply it; use --preset workers-free or workers-paid to apply it.");
     }
   }
-  const paidNote = paidNotes[options.preset];
-  if (paidNote && options.maxFiles === undefined) messages.push(paidNote);
+  const presetNote = presetNotes[options.preset];
+  if (presetNote) messages.push(presetNote);
 
   const platformIgnored: string[] = [];
   let files: ScannedFile[];
+  let dirCounts: DirFileCount[];
   const skipAbsolute = [
     ...(catalogInsideTarget ? [catalogAbsolute!] : []),
     ...(compareInsideTarget ? [compareAbsolute!] : []),
   ];
   try {
-    files = scan(target, options.excludes, platformFilter, platformIgnored, skipAbsolute);
+    ({ files, dirCounts } = scan(target, options.excludes, platformFilter, platformIgnored, skipAbsolute));
   } catch (error) {
     usage(`Could not scan target: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -769,21 +834,40 @@ function main(): void {
     .map(([extension, value]) => ({ extension, ...value }))
     .sort((left, right) => right.size - left.size || (left.extension < right.extension ? -1 : left.extension > right.extension ? 1 : 0));
 
-  const violations: Violation[] = files
-    .filter((file) => file.size > maxFileSize)
-    .map((file) => ({
-      type: "max-file-size",
-      path: file.path,
-      size: file.size,
-      limit: maxFileSize,
-      actual: file.size,
-    }));
-  if (files.length > maxFiles) {
+  const violations: Violation[] = maxFileSize === null
+    ? []
+    : files
+      .filter((file) => file.size > maxFileSize)
+      .map((file) => ({
+        type: "max-file-size",
+        path: file.path,
+        size: file.size,
+        limit: maxFileSize,
+        actual: file.size,
+      }));
+  if (maxFiles !== null && files.length > maxFiles) {
     violations.push({
       type: "max-files",
       limit: maxFiles,
       actual: files.length,
     });
+  }
+  if (maxTotalSize !== null && totalBytes > maxTotalSize) {
+    violations.push({
+      type: "max-total-size",
+      limit: maxTotalSize,
+      actual: totalBytes,
+    });
+  }
+  if (maxFilesPerDir !== null) {
+    for (const entry of dirCounts.filter((item) => item.files > maxFilesPerDir)) {
+      violations.push({
+        type: "max-files-per-dir",
+        path: entry.dir,
+        limit: maxFilesPerDir,
+        actual: entry.files,
+      });
+    }
   }
   if (platform === "workers" && assetsIgnore === undefined) {
     // Wrangler refuses to upload anything starting with `_worker.js` when no .assetsignore exists.
@@ -826,7 +910,7 @@ function main(): void {
         messages.push(`Validated _redirects (${redirectsResult.staticRules} static, ${redirectsResult.dynamicRules} dynamic).`);
       }
     }
-  } else {
+  } else if (platform === "generic") {
     const foundConfig = [headersContent !== undefined ? "_headers" : undefined, redirectsContent !== undefined ? "_redirects" : undefined].filter(
       (name): name is string => name !== undefined,
     );
@@ -836,15 +920,27 @@ function main(): void {
   }
 
   const warnings: string[] = [];
-  if (files.length <= maxFiles && files.length >= maxFiles * 0.8) {
+  if (maxFiles !== null && files.length <= maxFiles && files.length >= maxFiles * 0.8) {
     warnings.push(`File count is at least 80% of the limit (${files.length}/${maxFiles}).`);
   }
   const largestFile = files.reduce<ScannedFile | undefined>(
     (largest, file) => largest === undefined || file.size > largest.size ? file : largest,
     undefined,
   );
-  if (largestFile && largestFile.size <= maxFileSize && largestFile.size >= maxFileSize * 0.8) {
+  if (maxFileSize !== null && largestFile && largestFile.size <= maxFileSize && largestFile.size >= maxFileSize * 0.8) {
     warnings.push(`Largest file is at least 80% of the limit (${largestFile.path}: ${largestFile.size}/${maxFileSize} bytes).`);
+  }
+  if (maxTotalSize !== null && totalBytes <= maxTotalSize && totalBytes >= maxTotalSize * 0.8) {
+    warnings.push(`Total size is at least 80% of the limit (${totalBytes}/${maxTotalSize} bytes).`);
+  }
+  if (maxFilesPerDir !== null) {
+    const busiestDir = dirCounts.reduce<DirFileCount | undefined>(
+      (busiest, entry) => busiest === undefined || entry.files > busiest.files ? entry : busiest,
+      undefined,
+    );
+    if (busiestDir && busiestDir.files <= maxFilesPerDir && busiestDir.files >= maxFilesPerDir * 0.8) {
+      warnings.push(`Directory "${busiestDir.dir}" is at least 80% of the per-directory file limit (${busiestDir.files}/${maxFilesPerDir}).`);
+    }
   }
   for (const file of files.filter((entry) => entry.symbolicLink)) {
     warnings.push(`symbolic link counted without following: ${file.path}`);
@@ -872,16 +968,22 @@ function main(): void {
   if (catalogInsideTarget) {
     messages.push(`Excluded catalog output from scan: ${path.relative(target, catalogAbsolute!).split(path.sep).join("/") || path.basename(catalogAbsolute!)}`);
   }
-  if (platform !== "generic" && platformIgnored.length > 0) {
+  if ((platform === "pages" || platform === "workers") && platformIgnored.length > 0) {
     const label = platform === "pages" ? "Pages" : "Workers";
     const shown = platformIgnored.slice(0, 5).join(", ");
     const more = platformIgnored.length > 5 ? `, and ${platformIgnored.length - 5} more` : "";
     messages.push(`Not uploaded by ${label} rules: ${shown}${more}`);
   }
+  const limits = {
+    maxFileSize,
+    maxFiles,
+    ...(maxTotalSize !== null ? { maxTotalSize } : {}),
+    ...(maxFilesPerDir !== null ? { maxFilesPerDir } : {}),
+  };
   const report = {
     preset: options.preset,
     platform,
-    limits: { maxFileSize, maxFiles },
+    limits,
     totalFiles: files.length,
     totalBytes,
     largestFiles: largestFiles.map(({ path: filePath, size }) => ({ path: filePath, size })),
@@ -889,7 +991,7 @@ function main(): void {
     violations,
     warnings,
     messages,
-    ignored: platform === "generic" ? [] : platformIgnored,
+    ignored: platform === "pages" || platform === "workers" ? platformIgnored : [],
     ...(configReport ? { config: configReport } : {}),
     ...(comparison ? { comparison } : {}),
   };
@@ -921,7 +1023,7 @@ function printHuman(
   report: {
     totalFiles: number;
     totalBytes: number;
-    limits: { maxFiles: number; maxFileSize: number };
+    limits: { maxFiles: number | null; maxFileSize: number | null; maxTotalSize?: number; maxFilesPerDir?: number };
   },
   messages: string[],
   warnings: string[],
@@ -930,8 +1032,16 @@ function printHuman(
   extensions: { extension: string; count: number; size: number }[],
   comparison?: Comparison,
 ): void {
-  process.stdout.write(`Files: ${report.totalFiles} / ${report.limits.maxFiles}\n`);
-  process.stdout.write(`Total size: ${report.totalBytes} bytes\n`);
+  process.stdout.write(
+    report.limits.maxFiles === null
+      ? `Files: ${report.totalFiles}\n`
+      : `Files: ${report.totalFiles} / ${report.limits.maxFiles}\n`,
+  );
+  process.stdout.write(
+    report.limits.maxTotalSize !== undefined
+      ? `Total size: ${report.totalBytes} / ${report.limits.maxTotalSize} bytes\n`
+      : `Total size: ${report.totalBytes} bytes\n`,
+  );
   process.stdout.write("Largest files:\n");
   if (largestFiles.length === 0) process.stdout.write("  (none)\n");
   for (const file of largestFiles) process.stdout.write(`  ${file.path} - ${file.size} bytes\n`);
@@ -962,6 +1072,10 @@ function printHuman(
   for (const violation of violations) {
     if (violation.type === "max-file-size") {
       process.stdout.write(`Error: ${violation.path} is ${violation.size} bytes (limit ${violation.limit}).\n`);
+    } else if (violation.type === "max-total-size") {
+      process.stdout.write(`Error: total size ${violation.actual} bytes exceeds limit ${violation.limit} bytes.\n`);
+    } else if (violation.type === "max-files-per-dir") {
+      process.stdout.write(`Error: directory "${violation.path}" has ${violation.actual} files (limit ${violation.limit}).\n`);
     } else if (violation.type === "worker-js-asset") {
       process.stdout.write(
         `Error: ${violation.path} would be uploaded as a public asset. Wrangler refuses this unless an .assetsignore file exists; add "_worker.js" to .assetsignore or remove it.\n`,
