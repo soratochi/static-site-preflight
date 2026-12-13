@@ -102,6 +102,8 @@ npx static-site-preflight ./dist --json --top 5
 | `--catalog <path>` | 走査した全ファイル（パス・サイズ・更新日時）のJSON一覧を出力します。対象ディレクトリ内に出力する場合は自身を集計から除外します。 |
 | `--json` | JSON結果オブジェクトだけを標準出力に出します。 |
 | `--top <n>` | 表示する最大ファイルの件数（既定 `10`）。 |
+| `-h`, `--help` | ヘルプを表示して終了します。 |
+| `-v`, `--version` | バージョンを表示して終了します。 |
 
 ### プリセット
 
@@ -168,7 +170,7 @@ jobs:
       - run: npm run build
 
       - name: Preflight check
-        run: npx --yes static-site-preflight@0.2.0 ./dist --preset pages-free --catalog ./preflight/catalog.json
+        run: npx --yes static-site-preflight@0.2.1 ./dist --preset pages-free --catalog ./preflight/catalog.json
 
       # 任意: 後でビルド間比較できるようにファイル一覧を保存
       - uses: actions/upload-artifact@v4
@@ -181,7 +183,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-バージョンを固定（`@0.2.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。
+バージョンを固定（`@0.2.1`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。
 
 ## 上限値の出典
 

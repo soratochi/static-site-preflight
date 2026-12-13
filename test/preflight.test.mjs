@@ -292,4 +292,36 @@ test("19. an unknown preset exits with usage code 2", () => {
   });
 });
 
+test("20. --help and -h print full help to stdout and exit 0", () => {
+  for (const flag of ["--help", "-h"]) {
+    const result = spawnSync(process.execPath, [cli, flag], { encoding: "utf8", cwd: root });
+    assert.equal(result.status, 0, flag);
+    assert.match(result.stdout, /^Usage: static-site-preflight <dir> \[options\]/);
+    assert.match(result.stdout, /--preset <name>/);
+    assert.match(result.stdout, /Exit codes:/);
+    assert.equal(result.stderr, "");
+  }
+  // --help wins even with a target and other options.
+  fixture((dir) => {
+    const result = invoke(dir, ["--json", "--help"]);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /^Usage:/);
+  });
+});
+
+test("21. --version and -v print the package version and exit 0", () => {
+  const { version } = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+  for (const flag of ["--version", "-v"]) {
+    const result = spawnSync(process.execPath, [cli, flag], { encoding: "utf8", cwd: root });
+    assert.equal(result.status, 0, flag);
+    assert.equal(result.stdout, `${version}\n`);
+  }
+});
+
+test("22. usage errors point to --help", () => {
+  const result = spawnSync(process.execPath, [cli], { encoding: "utf8", cwd: root });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--help/);
+});
+
 

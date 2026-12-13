@@ -102,6 +102,8 @@ npx static-site-preflight ./dist --json --top 5
 | `--catalog <path>` | Write a JSON list of every scanned file (path, size, mtime). If the path is inside the target directory, the catalog itself is excluded from the scan. |
 | `--json` | Print only the JSON result object to stdout. |
 | `--top <n>` | Number of largest files to show (default `10`). |
+| `-h`, `--help` | Show help and exit. |
+| `-v`, `--version` | Show the version and exit. |
 
 ### Presets
 
@@ -168,7 +170,7 @@ jobs:
       - run: npm run build
 
       - name: Preflight check
-        run: npx --yes static-site-preflight@0.2.0 ./dist --preset pages-free --catalog ./preflight/catalog.json
+        run: npx --yes static-site-preflight@0.2.1 ./dist --preset pages-free --catalog ./preflight/catalog.json
 
       # Optional: keep the file list so you can compare builds later
       - uses: actions/upload-artifact@v4
@@ -181,7 +183,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.2.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`).
+Pinning a version (`@0.2.1`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`).
 
 ## Limit sources
 

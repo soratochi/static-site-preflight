@@ -65,8 +65,44 @@ const MiB = 1024 * 1024;
 const exitUsage = 2;
 
 function usage(message: string): never {
-  process.stderr.write(`${message}\nUsage: static-site-preflight <dir> [options]\n`);
+  process.stderr.write(`${message}\nUsage: static-site-preflight <dir> [options]\nRun "static-site-preflight --help" for details.\n`);
   process.exit(exitUsage);
+}
+
+const helpText = `Usage: static-site-preflight <dir> [options]
+
+Check a static build directory against hosting limits (per-file size and
+file count) before deploying.
+
+Options:
+  --preset <name>          Limits and upload rules to apply (default: cloudflare-free)
+                             pages-free, pages-paid       Cloudflare Pages
+                             workers-free, workers-paid   Cloudflare Workers static assets
+                             cloudflare-free, cloudflare-paid   generic (v0.1 behavior)
+  --max-file-size <bytes|25MiB>  Override the per-file size limit
+  --max-files <n>          Override the file count limit
+  --exclude <glob>         Exclude matching files (repeatable; supports * and **)
+  --catalog <path>         Write a JSON list of all scanned files
+  --json                   Print only the JSON result to stdout
+  --top <n>                Number of largest files to show (default: 10)
+  -h, --help               Show this help
+  -v, --version            Show the version
+
+Exit codes:
+  0  no limit violations
+  1  one or more limit violations
+  2  invalid arguments or target error
+
+Docs: https://github.com/soratochi/static-site-preflight#readme
+`;
+
+function readVersion(): string {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version?: string };
+    return manifest.version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 function parseInteger(value: string, option: string, allowZero = false): number {
@@ -84,6 +120,14 @@ function parseFileSize(value: string): number {
 }
 
 function parseArgs(args: string[]): Options {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(helpText);
+    process.exit(0);
+  }
+  if (args.includes("--version") || args.includes("-v")) {
+    process.stdout.write(`${readVersion()}\n`);
+    process.exit(0);
+  }
   const positional: string[] = [];
   const excludes: string[] = [];
   let preset: Preset = "cloudflare-free";
