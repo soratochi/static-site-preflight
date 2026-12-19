@@ -28,7 +28,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then((fs) => fs.chmodSync('dist/cli.js', 0o755))\"",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test",
+    "privacy:pack": "node .github/privacy/guard.mjs pack",
+    "prepublishOnly": "node .github/privacy/guard.mjs publish && npm run build && npm run privacy:pack",
+    "postpublish": "node .github/privacy/guard.mjs public"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
