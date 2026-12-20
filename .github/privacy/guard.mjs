@@ -337,7 +337,7 @@ async function main() {
       manifest(pkg);
       const dir = fs.mkdtempSync(join(tmpdir(), "soratochi-pack-"));
       try {
-        const [info] = JSON.parse(
+        const packed = JSON.parse(
           execFileSync(
             process.execPath,
             [
@@ -353,6 +353,7 @@ async function main() {
             opts,
           ),
         );
+        const info = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
         if (!info.files.some((f) => f.path.startsWith("dist/")))
           refuse("build first");
         bytes(fs.readFileSync(join(dir, basename(info.filename))));
