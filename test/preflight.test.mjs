@@ -562,6 +562,25 @@ test("33. --max-files-per-dir enforces per-directory file count (Netlify)", () =
   });
 });
 
+test("34. unknown short options are rejected while a lone dash remains a target", () => {
+  fixture((dir) => {
+    const afterTarget = invoke(dir, ["-j"]);
+    assert.equal(afterTarget.status, 2);
+    assert.match(afterTarget.stderr, /Unknown option: -j/);
+    assert.match(afterTarget.stderr, /--help/);
+
+    const beforeTarget = spawnSync(process.execPath, [cli, "-j", dir], { encoding: "utf8", cwd: root });
+    assert.equal(beforeTarget.status, 2);
+    assert.match(beforeTarget.stderr, /Unknown option: -j/);
+    assert.match(beforeTarget.stderr, /--help/);
+
+    write(dir, "-");
+    const loneDash = spawnSync(process.execPath, [cli, "-"], { encoding: "utf8", cwd: dir });
+    assert.equal(loneDash.status, 2);
+    assert.match(loneDash.stderr, /Target is not a directory: -/);
+    assert.doesNotMatch(loneDash.stderr, /Unknown option/);
+  });
+});
 
 
 

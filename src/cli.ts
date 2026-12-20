@@ -268,7 +268,7 @@ function parseArgs(args: string[]): Options {
         json = true;
         break;
       default:
-        if (arg.startsWith("--")) usage(`Unknown option: ${arg}`);
+        if (arg.startsWith("-") && arg.length > 1) usage(`Unknown option: ${arg}`);
         positional.push(arg);
     }
   }
