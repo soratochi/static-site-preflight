@@ -109,6 +109,7 @@ interface PreviousCatalog {
 
 const exitUsage = 2;
 const maxConfigLineLength = 2000;
+const maxRedirectLineLength = 1000;
 const maxHeaderRules = 100;
 const maxStaticRedirectRules = 2000;
 const maxDynamicRedirectRules = 100;
@@ -571,8 +572,8 @@ function validateRedirectsFile(input: string): { staticRules: number; dynamicRul
   for (let index = 0; index < lines.length; index += 1) {
     const line = (lines[index] ?? "").trim();
     if (line.length === 0 || line.startsWith("#")) continue;
-    if (line.length > maxConfigLineLength) {
-      invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxConfigLineLength} characters.` });
+    if (line.length > maxRedirectLineLength) {
+      invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxRedirectLineLength} characters.` });
       continue;
     }
     const tokens = line.replace(/\s+#.*$/, "").split(/\s+/);

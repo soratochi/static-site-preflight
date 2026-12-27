@@ -60,5 +60,6 @@
 - Netlify・Vercel・GitHub Pages はプラットフォームごとに制限の軸が異なる（Netlify は1ディレクトリ54,000ファイル、Vercel CLI は総アップロード容量 100 MB / 1 GB と15,000ファイル、GitHub Pages は公開サイト1 GBと1ファイル100 MB）。そのため、`maxTotalSize`（`--max-total-size`）と `maxFilesPerDir`（`--max-files-per-dir`）の2軸を追加した。
 - 制約のない項目は `limits` で `null` とし、`maxTotalSize` と `maxFilesPerDir` は指定またはプリセットにあるときだけ `limits` に含める（Cloudflare 系のJSON互換性を保つため）。
 - Vercel と GitHub Pages の `MB` / `GB` は公式ドキュメント表記どおり10進単位（1,000,000 / 1,000,000,000 bytes）として扱い、Cloudflare の `25MiB` は引き続き 2進単位（26,214,400 bytes）とする。
+- `_redirects` のルール長上限をCloudflare公式ドキュメントの1,000文字に合わせた（2,000文字は `_headers` の上限）。
 - `netlify` / `vercel-*` / `github-pages` では、Cloudflare 専用の `.assetsignore` 案内や `_headers` / `_redirects` 検証の案内を出さない（誤って Cloudflare プリセットを勧めないため）。
 - 短い未知オプションも使用法エラーにする。位置引数として誤認して対象ディレクトリ数の誤解を招く診断を避けるためである。

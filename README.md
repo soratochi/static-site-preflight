@@ -172,7 +172,7 @@ Preflight passed.
 With a `pages-*` or `workers-*` preset, `_headers` and `_redirects` at the root of the target directory are validated against Wrangler's rules and fail with exit code `1` if any line is invalid or exceeds platform limits:
 
 - `_headers`: up to 100 rules, max 2,000 characters per line, valid URL/path patterns, at most one `*` wildcard per rule (cannot combine `*` with `:splat`), and at least one `Name: value` or `! Header` line per rule.
-- `_redirects`: up to 2,000 static rules and 100 dynamic rules, max 2,000 characters per line, 2 or 3 tokens (`from to [status]`), allowed status codes (`200`, `301`, `302`, `303`, `307`, `308`), no duplicate `from` paths, no relative `/* -> .../index(.html)` loops, and relative targets only for `200` proxy redirects.
+- `_redirects`: up to 2,000 static rules and 100 dynamic rules, max 1,000 characters per line, 2 or 3 tokens (`from to [status]`), allowed status codes (`200`, `301`, `302`, `303`, `307`, `308`), no duplicate `from` paths, no relative `/* -> .../index(.html)` loops, and relative targets only for `200` proxy redirects.
 - Under `cloudflare-free` / `cloudflare-paid`, existing `_headers` or `_redirects` files are not validated, and a note suggests using a `pages-*` or `workers-*` preset.
 
 ### Behavior

@@ -502,7 +502,29 @@ test("29. invalid _redirects rules and limits fail with exit code 1", () => {
   });
 });
 
-test("30. generic preset does not validate _headers or _redirects and prints a hint", () => {
+test("30. config line length limits are enforced independently", () => {
+  fixture((dir) => {
+    write(dir, "_headers", `/*\n  X-Long: ${"a".repeat(1990)}`);
+    const validHeader = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(validHeader.status, 0, validHeader.stderr);
+    assert.deepEqual(JSON.parse(validHeader.stdout).config.headers.invalid, []);
+
+    write(dir, "_redirects", `/${"a".repeat(991)} /to 301`);
+    const validRedirect = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(validRedirect.status, 0, validRedirect.stderr);
+    assert.deepEqual(JSON.parse(validRedirect.stdout).config.redirects.invalid, []);
+
+    write(dir, "_redirects", `/${"a".repeat(992)} /to 301`);
+    const longRedirect = invoke(dir, ["--preset", "pages-free", "--json"]);
+    assert.equal(longRedirect.status, 1);
+    const report = JSON.parse(longRedirect.stdout);
+    assert.deepEqual(report.config.headers.invalid, []);
+    assert.equal(report.config.redirects.invalid.length, 1);
+    assert.match(report.config.redirects.invalid[0].message, /maximum length of 1000 characters/);
+  });
+});
+
+test("31. generic preset does not validate _headers or _redirects and prints a hint", () => {
   fixture((dir) => {
     write(dir, "_headers", "not-a-valid-header");
     write(dir, "_redirects", "broken");
@@ -514,7 +536,7 @@ test("30. generic preset does not validate _headers or _redirects and prints a h
   });
 });
 
-test("31. netlify, vercel, and github-pages presets expose their platform limits", () => {
+test("32. netlify, vercel, and github-pages presets expose their platform limits", () => {
   fixture((dir) => {
     write(dir, "index.html", "hello");
     const netlify = JSON.parse(invoke(dir, ["--preset", "netlify", "--json"]).stdout);
@@ -531,7 +553,7 @@ test("31. netlify, vercel, and github-pages presets expose their platform limits
   });
 });
 
-test("32. --max-total-size enforces total site size and warns at 80%", () => {
+test("33. --max-total-size enforces total site size and warns at 80%", () => {
   fixture((dir) => {
     write(dir, "a.bin", "1234");
     write(dir, "b.bin", "1234");
@@ -548,7 +570,7 @@ test("32. --max-total-size enforces total site size and warns at 80%", () => {
   });
 });
 
-test("33. --max-files-per-dir enforces per-directory file count (Netlify)", () => {
+test("34. --max-files-per-dir enforces per-directory file count (Netlify)", () => {
   fixture((dir) => {
     write(dir, "a.txt");
     write(dir, "sub/1.txt");
@@ -562,7 +584,7 @@ test("33. --max-files-per-dir enforces per-directory file count (Netlify)", () =
   });
 });
 
-test("34. unknown short options are rejected while a lone dash remains a target", () => {
+test("35. unknown short options are rejected while a lone dash remains a target", () => {
   fixture((dir) => {
     const afterTarget = invoke(dir, ["-j"]);
     assert.equal(afterTarget.status, 2);
