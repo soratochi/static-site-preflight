@@ -604,5 +604,178 @@ test("35. unknown short options are rejected while a lone dash remains a target"
   });
 });
 
+test("--option=value accepts inline values and preserves = inside values", () => {
+  fixture((dir) => {
+    const site = path.join(dir, "site");
+    const catalog = path.join(dir, "catalog=1.json");
+    write(site, "a=b.txt", "1234");
+    write(site, "keep.txt", "12");
+    write(site, "extra.txt", "123");
 
+    const excluded = invoke(site, [
+      "--preset=pages-free",
+      "--max-file-size=4",
+      "--max-files=5",
+      "--max-total-size=10",
+      "--max-files-per-dir=5",
+      "--exclude=a=b.txt",
+      `--catalog=${catalog}`,
+      "--top=1",
+      "--json",
+    ]);
+    assert.equal(excluded.status, 0, excluded.stderr);
+    const report = JSON.parse(excluded.stdout);
+    assert.equal(report.preset, "pages-free");
+    assert.equal(report.limits.maxFileSize, 4);
+    assert.equal(report.limits.maxFiles, 5);
+    assert.equal(report.limits.maxTotalSize, 10);
+    assert.equal(report.limits.maxFilesPerDir, 5);
+    assert.equal(report.totalFiles, 2);
+    assert.equal(report.largestFiles.length, 1);
 
+    const compared = invoke(site, [
+      "--exclude=a=b.txt",
+      `--compare=${catalog}`,
+      "--max-growth=10%",
+      "--json",
+    ]);
+    assert.equal(compared.status, 0, compared.stderr);
+    assert.equal(JSON.parse(compared.stdout).comparison.totalBytesDelta, 0);
+  });
+});
+
+test("empty option values and values on flag options exit with code 2", () => {
+  fixture((dir) => {
+    write(dir, "index.html", "ok");
+    const cases = [
+      ["--preset="],
+      ["--max-file-size="],
+      ["--max-files="],
+      ["--max-total-size="],
+      ["--max-files-per-dir="],
+      ["--exclude="],
+      ["--catalog="],
+      ["--compare="],
+      ["--max-growth="],
+      ["--top="],
+      ["--preset", ""],
+      ["--exclude", ""],
+      ["--catalog", ""],
+      ["--compare", ""],
+      ["--json=true"],
+      ["--json=false"],
+      ["--json="],
+      ["--help=x"],
+      ["--version=x"],
+      ["-p=pages-free"],
+    ];
+    for (const args of cases) {
+      const result = invoke(dir, args);
+      assert.equal(result.status, 2, `expected exit 2 for ${JSON.stringify(args)}, got ${result.status}`);
+    }
+  });
+});
+
+test("_headers and _redirects enforce raw line length including leading and trailing spaces", () => {
+  fixture((dir) => {
+    // Raw length 2000 (2 leading spaces + "X-Long: " + 1990 "a") passes.
+    write(dir, "_headers", `/*\n  X-Long: ${"a".repeat(1990)}`);
+    const headerExact = invoke(dir, ["--preset=pages-free", "--json"]);
+    assert.equal(headerExact.status, 0, headerExact.stderr);
+
+    // Raw length 2001 (trimmed 1999) fails.
+    write(dir, "_headers", `/*\n  X-Ok: 1\n  X-Long: ${"a".repeat(1991)}`);
+    const headerOver = invoke(dir, ["--preset=pages-free", "--json"]);
+    assert.equal(headerOver.status, 1);
+    const headerOverIssues = JSON.parse(headerOver.stdout).config.headers.invalid;
+    assert.equal(headerOverIssues.length, 1);
+    assert.match(headerOverIssues[0].message, /maximum length of 2000 characters/);
+
+    // Trailing spaces also count toward the 2,000-character limit.
+    write(dir, "_headers", `/*\n  X-Ok: 1\nX-Long: ${"a".repeat(1990)}   `);
+    const headerTrailing = invoke(dir, ["--preset=pages-free", "--json"]);
+    assert.equal(headerTrailing.status, 1);
+    const headerTrailingIssues = JSON.parse(headerTrailing.stdout).config.headers.invalid;
+    assert.equal(headerTrailingIssues.length, 1);
+    assert.match(headerTrailingIssues[0].message, /maximum length of 2000 characters/);
+
+    write(dir, "_headers", "/*\n  X-Ok: 1");
+    // Raw length 1000 (2 leading spaces + "/" + 989 "a" + " /to 301") passes.
+    write(dir, "_redirects", `  /${"a".repeat(989)} /to 301`);
+    const redirectExact = invoke(dir, ["--preset=pages-free", "--json"]);
+    assert.equal(redirectExact.status, 0, redirectExact.stderr);
+
+    // Raw length 1001 (trimmed 999) fails.
+    write(dir, "_redirects", `  /${"a".repeat(990)} /to 301`);
+    const redirectOver = invoke(dir, ["--preset=pages-free", "--json"]);
+    assert.equal(redirectOver.status, 1);
+    assert.equal(JSON.parse(redirectOver.stdout).config.redirects.invalid.length, 1);
+  });
+});
+
+test("Workers built-in ignores cannot be re-included by .assetsignore negation", () => {
+  fixture((dir) => {
+    write(dir, ".assetsignore", "!.assetsignore\n!_headers\n!_redirects\n!/*\n");
+    write(dir, "_headers", "/*\n  X-Frame-Options: DENY\n");
+    write(dir, "_redirects", "/old /new 301\n");
+    write(dir, "index.html", "hello");
+    const result = invoke(dir, ["--preset=workers-free", "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.totalFiles, 1);
+    assert.deepEqual(report.largestFiles.map((file) => file.path), ["index.html"]);
+    assert.ok(report.ignored.includes(".assetsignore"));
+    assert.ok(report.ignored.includes("_headers"));
+    assert.ok(report.ignored.includes("_redirects"));
+  });
+});
+
+test("--max-growth compares unrounded percentages and handles empty or zero-byte previous builds", () => {
+  fixture((dir) => {
+    const site = path.join(dir, "site");
+    const prev = path.join(dir, "prev.json");
+
+    // 100,000 -> 110,004 is 10.004% (rounds to 10%), must fail --max-growth 10%.
+    write(site, "a.bin", Buffer.alloc(100_000));
+    assert.equal(invoke(site, ["--catalog", prev]).status, 0);
+    write(site, "a.bin", Buffer.alloc(110_004));
+    const borderline = invoke(site, ["--compare", prev, "--max-growth=10%", "--json"]);
+    assert.equal(borderline.status, 1);
+    const borderlineReport = JSON.parse(borderline.stdout);
+    assert.equal(borderlineReport.comparison.totalBytesChangePercent, 10);
+    const violation = borderlineReport.violations.find((v) => v.type === "max-growth");
+    assert.ok(violation);
+    assert.ok(violation.actual > 10);
+
+    // 100,000 -> 100,001 is 0.001% (rounds to 0%), must fail --max-growth 0%.
+    write(site, "a.bin", Buffer.alloc(100_001));
+    const zeroLimit = invoke(site, ["--compare", prev, "--max-growth=0%", "--json"]);
+    assert.equal(zeroLimit.status, 1);
+
+    // Previous build with 0 files and 0 bytes.
+    const emptyPrev = path.join(dir, "empty-prev.json");
+    const emptySite = path.join(dir, "empty-site");
+    mkdirSync(emptySite, { recursive: true });
+    assert.equal(invoke(emptySite, ["--catalog", emptyPrev]).status, 0);
+
+    const stillEmpty = invoke(emptySite, ["--compare", emptyPrev, "--max-growth=10%", "--json"]);
+    assert.equal(stillEmpty.status, 0);
+    assert.equal(JSON.parse(stillEmpty.stdout).comparison.totalBytesChangePercent, null);
+    assert.equal(JSON.parse(stillEmpty.stdout).warnings.length, 0);
+
+    const grewFromEmpty = invoke(site, ["--compare", emptyPrev, "--max-growth=10%", "--json"]);
+    assert.equal(grewFromEmpty.status, 0);
+    assert.equal(JSON.parse(grewFromEmpty.stdout).comparison.totalBytesChangePercent, null);
+    assert.ok(JSON.parse(grewFromEmpty.stdout).warnings.some((w) => w.includes("--max-growth")));
+
+    // Previous build with a 0-byte file only.
+    const zeroByteSite = path.join(dir, "zero-byte-site");
+    const zeroBytePrev = path.join(dir, "zero-byte-prev.json");
+    write(zeroByteSite, ".nojekyll", "");
+    assert.equal(invoke(zeroByteSite, ["--catalog", zeroBytePrev]).status, 0);
+    const grewFromZeroByte = invoke(site, ["--compare", zeroBytePrev, "--max-growth=10%", "--json"]);
+    assert.equal(grewFromZeroByte.status, 0);
+    assert.equal(JSON.parse(grewFromZeroByte.stdout).comparison.totalBytesChangePercent, null);
+    assert.ok(JSON.parse(grewFromZeroByte.stdout).warnings.some((w) => w.includes("--max-growth")));
+  });
+});

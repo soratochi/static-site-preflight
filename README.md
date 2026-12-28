@@ -225,7 +225,7 @@ jobs:
           if [ -f preflight/catalog.json ]; then
             COMPARE="--compare preflight/catalog.json --max-growth 10%"
           fi
-          npx --yes static-site-preflight@0.5.0 ./dist --preset pages-free \
+          npx --yes static-site-preflight@0.5.3 ./dist --preset pages-free \
             --catalog preflight/catalog.json $COMPARE
 
       - name: Save catalog for the next build
@@ -238,7 +238,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-Pinning a version (`@0.5.0`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
+Pinning a version (`@0.5.3`) keeps CI results reproducible. Pick the preset that matches how you deploy (`pages-*` or `workers-*`). Because the save step only runs when the check passes, a failed build does not replace the baseline.
 
 ## Limit sources
 
