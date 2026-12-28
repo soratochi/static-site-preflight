@@ -63,3 +63,10 @@
 - `_redirects` のルール長上限をCloudflare公式ドキュメントの1,000文字に合わせた（2,000文字は `_headers` の上限）。
 - `netlify` / `vercel-*` / `github-pages` では、Cloudflare 専用の `.assetsignore` 案内や `_headers` / `_redirects` 検証の案内を出さない（誤って Cloudflare プリセットを勧めないため）。
 - 短い未知オプションも使用法エラーにする。位置引数として誤認して対象ディレクトリ数の誤解を招く診断を避けるためである。
+
+## v0.5.3
+
+- 長いオプションで `--option=value` 形式を受け付けるようにした。分割は最初の `=` のみで行い、値に含まれる `=`（例：`--exclude=a=b.txt`）を保持する。空値（`--preset=` やスペース形式の `--catalog ""` など）および値を持たないフラグへの値指定（`--json=true`・`--help=x`・`--version=x`）は終了コード2で拒否する。短い未知オプションの拒否と単体 `-` の位置引数扱いは維持する。
+- `_headers` と `_redirects` の行長上限判定は、`trim()` 後の長さではなく、先頭・末尾の空白やインデントを含む行全体で行う。Cloudflare 公式ドキュメントの「行全体が上限対象」という仕様に合わせるためである（空行・コメント行は従来どおりスキップ）。
+- Workers プリセットの組み込み除外（`.assetsignore`・`_redirects`・`_headers`）は `.assetsignore` のルール配列と分離し、`.assetsignore` 内の否定ルール（`!_headers` 等）で再包含されないようにした。
+- `--max-growth <N%>` のしきい値比較は、表示用に小数第2位へ丸めた `totalBytesChangePercent` ではなく未丸めの実値で行い、境界付近の超過（例：`10.004%` > `10%` や `0.0001%` > `0%`）を見逃さないようにした。違反の `actual` にも未丸め値を入れて `actual > limit` の整合性を保ち、`comparison.totalBytesChangePercent` の丸め仕様は維持する。

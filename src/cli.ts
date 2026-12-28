@@ -44,7 +44,7 @@ const pagesRootIgnores = new Set(["_worker.js", "_redirects", "_headers", "_rout
 const pagesAnyDepthIgnores = new Set([".DS_Store", "node_modules", ".git"]);
 
 // Wrangler always skips these root files for Workers static assets before applying .assetsignore.
-const workersBuiltInIgnores = ["/.assetsignore", "/_redirects", "/_headers"];
+const workersBuiltInIgnores = new Set([".assetsignore", "_redirects", "_headers"]);
 
 interface IgnoreRule {
   expression: RegExp;
@@ -223,15 +223,22 @@ function parseArgs(args: string[]): Options {
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
+    const eqIndex = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const optionName = eqIndex === -1 ? arg : arg.slice(0, eqIndex);
+    const inlineValue = eqIndex === -1 ? undefined : arg.slice(eqIndex + 1);
     const value = (name: string): string => {
+      if (inlineValue !== undefined) {
+        if (inlineValue === "") usage(`${name} requires a value.`);
+        return inlineValue;
+      }
       const next = args[index + 1];
-      if (next === undefined || next.startsWith("--")) usage(`${name} requires a value.`);
+      if (next === undefined || next === "" || next.startsWith("--")) usage(`${name} requires a value.`);
       index += 1;
       return next;
     };
-    switch (arg) {
+    switch (optionName) {
       case "--preset": {
-        const selected = value(arg);
+        const selected = value(optionName);
         if (!Object.hasOwn(presets, selected)) {
           usage(`Unsupported preset: ${selected}. Use one of: ${Object.keys(presets).join(", ")}`);
         }
@@ -239,34 +246,39 @@ function parseArgs(args: string[]): Options {
         break;
       }
       case "--max-file-size":
-        maxFileSize = parseByteSize(value(arg), arg);
+        maxFileSize = parseByteSize(value(optionName), optionName);
         break;
       case "--max-files":
-        maxFiles = parseInteger(value(arg), arg);
+        maxFiles = parseInteger(value(optionName), optionName);
         break;
       case "--max-total-size":
-        maxTotalSize = parseByteSize(value(arg), arg);
+        maxTotalSize = parseByteSize(value(optionName), optionName);
         break;
       case "--max-files-per-dir":
-        maxFilesPerDir = parseInteger(value(arg), arg);
+        maxFilesPerDir = parseInteger(value(optionName), optionName);
         break;
       case "--exclude":
-        excludes.push(value(arg));
+        excludes.push(value(optionName));
         break;
       case "--catalog":
-        catalog = value(arg);
+        catalog = value(optionName);
         break;
       case "--compare":
-        compare = value(arg);
+        compare = value(optionName);
         break;
       case "--max-growth":
-        maxGrowth = parseGrowth(value(arg));
+        maxGrowth = parseGrowth(value(optionName));
         break;
       case "--top":
-        top = parseInteger(value(arg), arg, true);
+        top = parseInteger(value(optionName), optionName, true);
         break;
       case "--json":
+        if (inlineValue !== undefined) usage(`${optionName} does not accept a value.`);
         json = true;
+        break;
+      case "--help":
+      case "--version":
+        if (inlineValue !== undefined) usage(`${optionName} does not accept a value.`);
         break;
       default:
         if (arg.startsWith("-") && arg.length > 1) usage(`Unknown option: ${arg}`);
@@ -501,9 +513,10 @@ function validateHeadersFile(input: string): { rules: number; invalid: ConfigIss
   };
 
   for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? "").trim();
+    const rawLine = lines[index] ?? "";
+    const line = rawLine.trim();
     if (line.length === 0 || line.startsWith("#")) continue;
-    if (line.length > maxConfigLineLength) {
+    if (rawLine.length > maxConfigLineLength) {
       invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxConfigLineLength} characters.` });
       continue;
     }
@@ -570,9 +583,10 @@ function validateRedirectsFile(input: string): { staticRules: number; dynamicRul
   let canCreateStaticRule = true;
 
   for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? "").trim();
+    const rawLine = lines[index] ?? "";
+    const line = rawLine.trim();
     if (line.length === 0 || line.startsWith("#")) continue;
-    if (line.length > maxRedirectLineLength) {
+    if (rawLine.length > maxRedirectLineLength) {
       invalid.push({ line: index + 1, message: `Line exceeds maximum length of ${maxRedirectLineLength} characters.` });
       continue;
     }
@@ -791,10 +805,11 @@ function main(): void {
   if (platform === "pages") {
     platformFilter = (relativePath) => pagesIgnored(relativePath);
   } else if (platform === "workers") {
-    const rules = parseIgnoreRules([...workersBuiltInIgnores, ...(assetsIgnore ?? [])]);
-    platformFilter = (relativePath, isDirectory) => ignoredByRules(rules, relativePath, isDirectory);
+    const rules = assetsIgnore ? parseIgnoreRules(assetsIgnore) : [];
+    platformFilter = (relativePath, isDirectory) =>
+      workersBuiltInIgnores.has(relativePath) || ignoredByRules(rules, relativePath, isDirectory);
     if (assetsIgnore) {
-      messages.push(`Applied .assetsignore (${parseIgnoreRules(assetsIgnore).length} patterns).`);
+      messages.push(`Applied .assetsignore (${rules.length} patterns).`);
     }
   } else {
     platformFilter = (relativePath) => relativePath === ".git";
@@ -958,8 +973,11 @@ function main(): void {
       if (comparison.totalBytesDelta > 0) {
         warnings.push("Cannot check --max-growth as a percentage because the previous build was empty.");
       }
-    } else if (comparison.totalBytesChangePercent > value) {
-      violations.push({ type: "max-growth", unit, limit: value, actual: comparison.totalBytesChangePercent });
+    } else {
+      const exactPercent = (comparison.totalBytesDelta / comparison.previous.totalBytes) * 100;
+      if (exactPercent > value) {
+        violations.push({ type: "max-growth", unit, limit: value, actual: exactPercent });
+      }
     }
   }
 

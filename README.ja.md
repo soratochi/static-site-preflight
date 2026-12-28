@@ -172,7 +172,7 @@ Preflight passed.
 `pages-*` または `workers-*` プリセットでは、対象ディレクトリ直下の `_headers` と `_redirects` を Wrangler のルールに沿って検証し、不正な行や上限超過があれば終了コード `1` で失敗します。
 
 - `_headers`: 最大100ルール、1行2,000文字まで。パス／URL書式、1ルールにつき `*` は1つまで（`*` と `:splat` の併用不可）、各ルールに1つ以上の `Name: value` または `! Header` 行があるかを検証します。
-- `_redirects`: 静的ルール最大2,000件・動的ルール最大100件、1行2,000文字まで。2または3トークン（`from to [status]`）、許可ステータスコード（`200`・`301`・`302`・`303`・`307`・`308`）、重複 `from` パス、無限ループ（`/* -> .../index(.html)` など）、`200` プロキシの相対パス制約を検証します。
+- `_redirects`: 静的ルール最大2,000件・動的ルール最大100件、1行1,000文字まで。2または3トークン（`from to [status]`）、許可ステータスコード（`200`・`301`・`302`・`303`・`307`・`308`）、重複 `from` パス、無限ループ（`/* -> .../index(.html)` など）、`200` プロキシの相対パス制約を検証します。
 - `cloudflare-free` / `cloudflare-paid` では検証せず、`pages-*` または `workers-*` の利用を勧める注意を出します。
 
 ### 動作
@@ -225,7 +225,7 @@ jobs:
           if [ -f preflight/catalog.json ]; then
             COMPARE="--compare preflight/catalog.json --max-growth 10%"
           fi
-          npx --yes static-site-preflight@0.5.0 ./dist --preset pages-free \
+          npx --yes static-site-preflight@0.5.3 ./dist --preset pages-free \
             --catalog preflight/catalog.json $COMPARE
 
       - name: Save catalog for the next build
@@ -238,7 +238,7 @@ jobs:
       #   run: npx wrangler deploy
 ```
 
-バージョンを固定（`@0.5.0`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。保存ステップはチェックが通ったときだけ実行されるので、失敗したビルドで比較の基準が置き換わることはありません。
+バージョンを固定（`@0.5.3`）するとCIの結果が再現しやすくなります。プリセットはデプロイ方法（`pages-*` か `workers-*`）に合わせて選んでください。保存ステップはチェックが通ったときだけ実行されるので、失敗したビルドで比較の基準が置き換わることはありません。
 
 ## 上限値の出典
 
